@@ -588,10 +588,13 @@ tun_overhead(){ echo 78; }
 mtu_budget(){ echo "1380 78 ppp0 1452 over:6"; }
 mangle_dump(){ printf '%s\n' '-A FORWARD -o awg0 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu' '-A FORWARD -i awg0 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1340' '-A FORWARD -i awgs0 -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'; }
 iptables(){ case "$*" in *"INPUT"*) return 4 ;; *"-o awg0"*) return 1 ;; esac; return 0; }
-nvram(){ echo dhcp6; }
+nvram(){ case "$2" in ipv6_service) echo dhcp6 ;; ipv61_service) echo disabled ;; esac; }
 ip(){ :; }
 which(){ return 1; }
 diag_net_path
+# The second WAN's setting exists on every router, as "disabled": shown only when it is on.
+nvram(){ case "$2" in ipv6_service) echo disabled ;; ipv61_service) echo dhcp6 ;; esac; }
+diag_net_path | grep '^IPv6 '
 EOF
 run_case diag-net-path
 R=$(cat "$TEST_TMP/result")
@@ -601,6 +604,7 @@ assert_has "$R" "--set-mss 1340' (tunnel MTU - 40)" 'net path: expected MSS'
 assert_eq "$(grep -c -- '-j TCPMSS' "$TEST_TMP/result")" 2 'net path: only this interface rules are listed'
 assert_has "$R" 'FORWARD in present, FORWARD out ABSENT, INPUT ? (probe failed)' 'net path: 3-way rule state'
 assert_has "$R" 'ipv6_service=dhcp6; AAAA filtered by the router DNS: yes' 'net path: IPv6 line'
+assert_has "$R" 'ipv6_service=disabled, second WAN: ipv61_service=dhcp6; AAAA filtered by the router DNS: yes' 'net path: IPv6 on for the second WAN'
 if [ -r /proc/net/snmp ]; then
     assert_has "$R" 'Ip  : ForwDatagrams=' 'net path: kernel counters'
     assert_has "$R" 'Icmp: OutDestUnreachs=' 'net path: ICMP counters'

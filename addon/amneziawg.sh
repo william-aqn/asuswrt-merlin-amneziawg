@@ -4,7 +4,7 @@
 # Userspace amneziawg-go, per-device policy routing, GeoIP/GeoSite
 # =============================================================
 
-AWG_VERSION="1.5.31"
+AWG_VERSION="1.5.32"
 ADDON_DIR="/jffs/addons/amneziawg"
 AWG_DIR="/opt/amneziawg"
 CONF="$AWG_DIR/awg0.conf"
@@ -2970,6 +2970,18 @@ resolve_domain_v4(){
 setup_ipv6_block(){
     local ipv6_svc
     ipv6_svc=$(nvram get ipv6_service 2>/dev/null)
+    # Off on the first WAN is not off for the LAN where the firmware lets IPv6 be set up for every WAN
+    # (MTWANCFG=y: gnuton's DSL-AX82U): with Dual WAN it then takes the second WAN's
+    # (wan_primary_ifunit_ipv6). Every other firmware has that key too, but there it stays "disabled";
+    # an empty answer is no answer, as below. Asked only while the WebRTC protection is on: nothing
+    # else needs to know. (With Dual WAN off the key may be a leftover: a refusal too many, no harm.)
+    if [ "$ipv6_svc" = "disabled" ] && [ "$(webrtc_mode)" != off ]; then
+        case "$(nvram get ipv61_service 2>/dev/null)" in
+            '')       return 0 ;;
+            disabled) ;;
+            *)        webrtc_v6_sync; return 0 ;;
+        esac
+    fi
     if [ "$ipv6_svc" = "disabled" ] || [ -z "$ipv6_svc" ]; then
         webrtc_gap no-ipv6 0
         # Switched off while the WebRTC rules stood: they go. (No answer from nvram is not "switched off".)
@@ -6609,7 +6621,9 @@ EOF
     # -C, not a listing: a filter table holding firmware-proprietary targets cuts a listing
     # short on Entware iptables and would read as "0 rules".
     echo "filter accepts ($IFACE): FORWARD in $(_diag_rule_state FORWARD -i "$IFACE" -j ACCEPT), FORWARD out $(_diag_rule_state FORWARD -o "$IFACE" -j ACCEPT), INPUT $(_diag_rule_state INPUT -i "$IFACE" -j ACCEPT)"
-    echo "IPv6                 : ipv6_service=$(nvram get ipv6_service 2>/dev/null); AAAA filtered by the router DNS: $(grep -q '^filter-AAAA' "$DNSMASQ_AWG_CONF" 2>/dev/null && echo yes || echo NO) (the tunnel routes IPv4 only — with IPv6 on, a client that gets AAAA answers from its own DoH/DoT reaches such sites directly, past the tunnel)"
+    _f=$(nvram get ipv61_service 2>/dev/null)      # "disabled" on every ordinary router: see setup_ipv6_block
+    [ "$_f" != disabled ] || _f=""
+    echo "IPv6                 : ipv6_service=$(nvram get ipv6_service 2>/dev/null)${_f:+, second WAN: ipv61_service=$_f}; AAAA filtered by the router DNS: $(grep -q '^filter-AAAA' "$DNSMASQ_AWG_CONF" 2>/dev/null && echo yes || echo NO) (the tunnel routes IPv4 only — with IPv6 on, a client that gets AAAA answers from its own DoH/DoT reaches such sites directly, past the tunnel)"
     # Forwarded packets that were too big for the egress link with DF set are counted as
     # FragFails (ip_forward): each one cost its sender a PMTUD round trip — or the whole
     # connection, if the ICMP never arrived. Before 1.5.30 every large upload into the

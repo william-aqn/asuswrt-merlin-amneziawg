@@ -415,7 +415,10 @@ echo 'vpn u32 iptables' > "$RTC_STATE"; noadd path6 'u32 string'; noadd fw6 'u32
 rm -f "$TEST_TMP"/noadd.*; badrule 'AWG_RTC -p udp *'; webrtc_v6_sync; echo "P $(n) state=[$(state)]"
 # What was missing is forgotten once it is there, or no longer needed: IPv6 switched off.
 badrule nothing; webrtc_v6_sync; echo "Q $(n) state=[$(state)]"
-nvram(){ echo "$IP6SVC"; }
+# Per key, like the real one; what was asked for is written down. ('' = no answer.) The second WAN's
+# setting exists on every router, as "disabled".
+nvram(){ echo "$2" >> "$TEST_TMP/asked"; case "$2" in ipv6_service) echo "$IP6SVC" ;; ipv61_service) echo "$IP6SVC2" ;; esac; }
+IP6SVC2=disabled
 echo 'vpn u32 iptables no-xray no-ipv6' > "$RTC_STATE"
 IP6SVC=disabled; setup_ipv6_block; echo "R state=[$(state)]"
 webrtc_v6_drop; IP6SVC=native; setup_ipv6_block; echo "S $(n) state=[$(state)]"
@@ -449,6 +452,22 @@ ip6tables -F FORWARD; ip6tables -F AWG_RTC; ip6tables -X AWG_RTC
 IP6SVC=disabled; setup_ipv6_block; echo "Z6 $(x)"
 IP6SVC=native; setup_ipv6_block; echo "Z7 $(x)"; IP6SVC=disabled; setup_ipv6_block; echo "Z8 $(x)"
 rm -f "$TEST_TMP/tables6"; : > "$CALLS"; setup_ipv6_block; echo "Z9 calls=$(grep -c . "$CALLS" || true)"
+echo '--- IPv6 on for the second WAN only'
+# A firmware that lets IPv6 be set up for every WAN gives the LAN the second one's when the first is off.
+KINDS6='dhcp6 ipv6pt flets 6in4 6to4 6rd other static6'
+second(){ IP6SVC=$1; IP6SVC2=$2; : > "$TEST_TMP/asked"; : > "$CALLS"; setup_ipv6_block; }
+asked(){ echo $(cat "$TEST_TMP/asked"); }
+reset; SETTING=vpn; build >/dev/null; prio 1; second disabled dhcp6; echo "2A $(x) state=[$(state)] asked=[$(asked)]"
+second disabled dhcp6; echo "2B $(x) writes=$(grep -c -- ' -[AIDFNX] ' "$CALLS" || true)"
+second '' dhcp6; echo "2C $(x) asked=[$(asked)]"
+second disabled ''; echo "2D $(x)"; second disabled disabled; second disabled ''; echo "2D2 $(x)"
+for k in $KINDS6; do second disabled disabled; echo "2E $k: $(x)"; second disabled $k; echo "2F $k: $(x)"; done
+second disabled disabled; badrule 'AWG_RTC * REJECT *'; second disabled 6rd; echo "2G $(x) state=[$(state)]"
+second disabled ''; echo "2G2 $(x) state=[$(state)]"
+second disabled disabled; echo "2H $(x) state=[$(state)]"; badrule nothing
+second disabled other; echo "2I $(x)"; SETTING=0; second disabled other; echo "2I2 $(x) asked=[$(asked)]"
+SETTING=block; build >/dev/null; second disabled dhcp6; echo "2K $(x) state=[$(state)]"
+SETTING=vpn; second native dhcp6; echo "2J $(x) asked=[$(asked)]"
 EOF
 run_case ipv6
 R=$(cat "$TEST_TMP/result")
@@ -508,7 +527,23 @@ assert_has "$R" "Z6 $NO6 xray: $NO6" 'IPv6 switched off, the refusal wiped with 
 assert_has "$R" "Z7 jumps=3 rules=2 chains=1 xray: $OK6" 'IPv6 is back: so are both parts'
 assert_has "$R" "Z8 jumps=2 rules=0 chains=0 xray: $NO6" 'IPv6 switched off, nothing wiped: both parts go'
 assert_has "$R" 'Z9 calls=0' 'IPv6 off and no table loaded: not one call'
-assert_eq "$(grep -c 'LOG: WARNING: WebRTC protection covers IPv4 only' "$TEST_TMP/result")" 4 'every failure is said'
+assert_has "$R" "2A $OK6 xray: $OK6 state=[vpn u32 iptables] asked=[ipv6_service ipv61_service]" 'IPv6 on for the second WAN only: refused as well, next to Xray too'
+assert_has "$R" "2B $OK6 xray: $OK6 writes=0" 'and left alone by the next Apply'
+assert_has "$R" "2C $OK6 xray: $OK6 asked=[ipv6_service]" 'no answer about the first WAN: nothing is touched, nothing more is asked'
+assert_has "$R" "2D $OK6 xray: $OK6" 'no answer about the second: a working refusal stays'
+assert_has "$R" "2D2 $NO6 xray: $NO6" 'and where there is none, none is put in'
+for k in dhcp6 ipv6pt flets 6in4 6to4 6rd other static6; do
+    assert_has "$R" "2E $k: $NO6 xray: $NO6" 'off for both, as on an ordinary router: both parts go'
+    assert_has "$R" "2F $k: $OK6 xray: $OK6" "every kind of IPv6 counts: $k"
+done
+assert_has "$R" "2G $NO6 xray: $NO6 state=[vpn u32 iptables no-ipv6]" 'the refusal cannot be added: noted for the page'
+assert_has "$R" "2G2 $NO6 xray: $NO6 state=[vpn u32 iptables no-ipv6]" 'no answer about the second: the note stays as well'
+assert_has "$R" "2H $NO6 xray: $NO6 state=[vpn u32 iptables]" 'and forgotten once IPv6 is off'
+assert_has "$R" "2I $OK6 xray: $OK6" 'in place again'
+assert_has "$R" "2I2 $NO6 xray: $NO6 asked=[ipv6_service]" 'the protection is switched off: gone, and the second WAN is not asked about'
+assert_has "$R" "2K $OK6 xray: $OK6 state=[block u32 iptables]" 'the same in the mode without WebRTC'
+assert_has "$R" "2J jumps=3 rules=2 chains=1 xray: $OK6 asked=[ipv6_service]" 'on for the first WAN: that is enough'
+assert_eq "$(grep -c 'LOG: WARNING: WebRTC protection covers IPv4 only' "$TEST_TMP/result")" 5 'every failure is said'
 echo 'PASS: IPv6 refusal — one chain, one jump, own choice of match and program, past Xray'
 
 # ---------------------------------------------------------------------------------------------
