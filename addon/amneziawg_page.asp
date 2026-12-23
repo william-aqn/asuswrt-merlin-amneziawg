@@ -772,6 +772,15 @@ en: {
     TH_IPV6_LEAK: "IPv6 leak protection",
     LBL_BLOCK_IPV6_DNS: "Block resolving IPv6 addresses in DNS (filter-AAAA)",
     HINT_IPV6_DNS: "Critical for reliable Geo routing. Stops dual-stack (IPv4+IPv6) domains from bypassing the VPN over IPv6.",
+    TH_WEBRTC: "WebRTC leak protection",
+    ARIA_WEBRTC: "WebRTC leak protection",
+    OPT_WEBRTC_OFF: "Off",
+    OPT_WEBRTC_VPN: "WebRTC through the VPN",
+    OPT_WEBRTC_BLOCK: "Block WebRTC",
+    HINT_WEBRTC_HTML: "<summary>With a «Geo» policy a website can learn your real address through WebRTC even though the site itself opens through the VPN. Off by default. <u>Details</u></summary><b>Where the leak comes from.</b> WebRTC is the browser's built-in technology for calls. On a page's request the browser asks a STUN server «which address do you see me from?». That server is not on the Geo lists, so the question goes directly, and the page gets your provider's address. Devices with the «VPN: all traffic» policy have no such leak if IPv6 is off on the router: all of their IPv4 goes through the tunnel.<br><b>WebRTC through the VPN</b> — for devices with a Geo policy, WebRTC connections go through the tunnel, and sites see the VPN server's address. Calls keep working, but through the VPN, i.e. with a higher delay. Mind this: sites you open directly will see the VPN address over WebRTC too. With a policy in the «Lists go direct, everything else via VPN» mode WebRTC takes the tunnel anyway; only a STUN server that is on its lists is asked directly (blocking covers that one too). Mind this in the advice below: with such a policy it is the other way round, its lists go directly and its «Pointwise exclusions» go through the VPN.<br><b>Block WebRTC</b> — questions to STUN servers are dropped, so a page learns neither your address nor the VPN server's from them. Calls in the browser stop working or go on over TCP past the VPN (Google Meet, Teams, Webex), and calls in messengers partly stop working.<br><b>Exceptions.</b> Addresses from the policy's «Pointwise exclusions» are left alone. The same goes for connections inside your network, for Tailscale and Syncthing. Other programs and devices that need your real address for direct connections (Moonlight, an IP phone, a game console, a call server of your own) may stop connecting directly: add their STUN server to the «Pointwise exclusions» or give the device the «Direct» policy. Any website can learn your address through an excluded server too, so do not exclude shared ones such as stun.l.google.com.<br><b>IPv6</b> does not enter the tunnel, so with the protection on WebRTC over IPv6 is refused for the whole network, and browsers fall back to IPv4.<br><b>After switching</b> press «Apply» and reload the page. Finish running calls before you switch the protection on, change its mode or the policies, or restart the VPN: a call may break off, and one that goes through the VPN may go on directly.<br><b>How to check.</b> Add the test site (browserleaks.com, for example) to Geo, so that it opens through the VPN. The WebRTC address must then equal the page's ordinary address, i.e. the VPN's, or be absent with blocking. A test site opened directly shows your provider's address as the ordinary one and may call the difference a leak.<br><b>What it does not cover:</b> an ordinary request from a page to an address that goes past the VPN (any site can learn your address that way, with no WebRTC at all) and WebRTC over TCP on any port except 3478 and 5349 (usually 443 and 80). A browser can also tell a page the device's IPv6 address by itself once you have allowed that page the microphone or the camera (Chrome on Android even without that). If a service still recognises you, add its domains to Geo or give the device «VPN: all traffic»: with IPv6 off on the router that is the only complete protection.",
+    WEBRTC_NOMATCH: "⚠ The protection is not active: this router's iptables cannot recognise WebRTC traffic. Give the devices that need it the «VPN: all traffic» policy and turn IPv6 off on the router if it is on.",
+    WEBRTC_ERROR: "⚠ The protection is not active: its firewall rules could not be installed (the reason is in the log below). Press «Apply» again.",
+    WEBRTC_PARTIAL: "⚠ The protection is incomplete: some of its firewall rules could not be installed (which ones and why is in the log below). Press «Apply» again.",
     TH_KILLSWITCH: "Kill-switch",
     LBL_KILLSWITCH: "Block VPN traffic when the tunnel goes down (strict kill-switch)",
     HINT_KILLSWITCH_HTML: "<summary>Blocks traffic of VPN devices if the tunnel goes down (instead of leaking around it to the WAN). Off by default. <u>Details</u></summary>When enabled: if the tunnel suddenly goes down (daemon crash / out of memory), traffic from devices with a «VPN» policy doesn't leak around it to the WAN in cleartext but is blocked until recovery (the watchdog brings the tunnel back within ~5 min). Off — the previous behavior (traffic may temporarily go around the VPN). Affects only devices with a VPN/Geo policy; with the default policy set to «VPN — all traffic» it affects the whole LAN.",
@@ -1225,6 +1234,15 @@ ru: {
     TH_IPV6_LEAK: "Защита от утечек IPv6",
     LBL_BLOCK_IPV6_DNS: "Блокировать разрешение IPv6-адресов в DNS (filter-AAAA)",
     HINT_IPV6_DNS: "Критично для надёжной Geo-маршрутизации. Не даёт доменам с dual-stack (IPv4+IPv6) обходить VPN через IPv6.",
+    TH_WEBRTC: "Защита от утечки WebRTC",
+    ARIA_WEBRTC: "Защита от утечки WebRTC",
+    OPT_WEBRTC_OFF: "Выключена",
+    OPT_WEBRTC_VPN: "WebRTC через VPN",
+    OPT_WEBRTC_BLOCK: "Блокировать WebRTC",
+    HINT_WEBRTC_HTML: "<summary>При политике «Geo» сайт может узнать ваш настоящий адрес через WebRTC, даже если сам открыт через VPN. По умолчанию выключено. <u>Подробнее</u></summary><b>Откуда утечка.</b> WebRTC — встроенная в браузер технология для звонков. По просьбе страницы браузер спрашивает у STUN-сервера: «с какого адреса ты меня видишь?». Этого сервера нет в списках Geo, поэтому вопрос уходит напрямую, и страница получает адрес провайдера. У устройств с политикой «VPN: весь трафик» такой утечки нет, если на роутере выключен IPv6: в туннель идёт весь их IPv4.<br><b>WebRTC через VPN</b> — у устройств с политикой Geo соединения WebRTC идут через туннель, и сайты видят адрес VPN-сервера. Звонки продолжают работать, но через VPN, то есть с большей задержкой. Учтите: сайты, которые вы открываете напрямую, по WebRTC тоже увидят адрес VPN. При политике в режиме «Списки — напрямую, остальное в VPN» WebRTC и так идёт через туннель; напрямую уходит только запрос к STUN-серверу, который есть в её списках (блокировка закрывает и его). Учтите в советах ниже: у такой политики всё наоборот, её списки идут напрямую, а «Точечные исключения» — в VPN.<br><b>Блокировать WebRTC</b> — запросы к STUN-серверам отбрасываются, и страница не узнаёт от них ни ваш адрес, ни адрес VPN-сервера. Звонки в браузере перестанут работать или пойдут по TCP мимо VPN (Google Meet, Teams, Webex), в мессенджерах — частично.<br><b>Исключения.</b> Адреса из «Точечных исключений» политики защита не трогает. То же с соединениями внутри вашей сети, с Tailscale и Syncthing. Другие программы и устройства, которым для прямых соединений нужен ваш настоящий адрес (Moonlight, IP-телефон, игровая приставка, свой сервер звонков), могут перестать соединяться напрямую: добавьте их STUN-сервер в «Точечные исключения» или назначьте устройству политику «Напрямую». Через исключённый сервер ваш адрес сможет узнать и любой сайт, поэтому общие серверы вроде stun.l.google.com не исключайте.<br><b>IPv6</b> в туннель не попадает, поэтому при включённой защите WebRTC по IPv6 отклоняется для всей сети, и браузеры переходят на IPv4.<br><b>После переключения</b> нажмите «Применить» и перезагрузите страницу. Завершите звонки до того, как включать защиту, менять её режим или политики либо перезапускать VPN: звонок может оборваться, а тот, что идёт через VPN, — продолжиться напрямую.<br><b>Как проверить.</b> Добавьте сайт теста (например, browserleaks.com) в Geo, чтобы он открывался через VPN. Адрес WebRTC должен совпасть с обычным адресом страницы, то есть с адресом VPN, а при блокировке его не должно быть. Сайт теста, открытый напрямую, покажет обычным адрес провайдера и может назвать это различие утечкой.<br><b>Что защита не закрывает:</b> обычный запрос страницы к адресу, который идёт мимо VPN (так сайт может узнать ваш адрес и вовсе без WebRTC), и WebRTC поверх TCP на любых портах, кроме 3478 и 5349 (обычно это 443 и 80). Ещё браузер может сам сообщить странице IPv6-адрес устройства, если вы разрешили ей микрофон или камеру (Chrome на Android — и без разрешения). Если сервис всё равно вас узнаёт, добавьте его домены в Geo или назначьте устройству «VPN: весь трафик»: при выключенном на роутере IPv6 это единственная полная защита.",
+    WEBRTC_NOMATCH: "⚠ Защита не работает: iptables этого роутера не умеет распознавать трафик WebRTC. Назначьте нужным устройствам политику «VPN: весь трафик» и выключите на роутере IPv6, если он включён.",
+    WEBRTC_ERROR: "⚠ Защита не работает: не удалось установить правила фаервола (причина — в журнале ниже). Нажмите «Применить» ещё раз.",
+    WEBRTC_PARTIAL: "⚠ Защита действует не полностью: часть правил фаервола не установилась (какие и почему — в журнале ниже). Нажмите «Применить» ещё раз.",
     TH_KILLSWITCH: "Kill-switch",
     LBL_KILLSWITCH: "Блокировать VPN-трафик при падении туннеля (strict kill-switch)",
     HINT_KILLSWITCH_HTML: "<summary>Блокирует трафик VPN-устройств, если туннель упал (вместо утечки в обход в WAN). По умолчанию выключено. <u>Подробнее</u></summary>Когда включено: если туннель внезапно падает (краш демона / нехватка памяти), трафик устройств с политикой «VPN» не уходит в обход в WAN открытым текстом, а блокируется до восстановления (watchdog поднимает туннель в течение ~5 мин). Выключено — прежнее поведение (трафик может временно идти мимо VPN). Влияет только на устройства с политикой VPN/Geo; при политике по умолчанию «VPN — весь трафик» затрагивает весь LAN.",
@@ -3183,6 +3201,7 @@ function applyConfig(actionScript, o){
     custom_settings.awg_geo_autoupdate = document.getElementById('geo_autoupdate').checked ? '1' : '0';
     custom_settings.awg_block_ipv6_dns = document.getElementById('awg_block_ipv6_dns').checked ? '1' : '0';
     custom_settings.awg_no_dns_intercept = document.getElementById('awg_no_dns_intercept').checked ? '1' : '0';
+    custom_settings.awg_webrtc = document.getElementById('awg_webrtc').value;
     custom_settings.awg_killswitch = document.getElementById('awg_killswitch').checked ? '1' : '0';
     custom_settings.awg_tunnel_dns = document.getElementById('awg_tunnel_dns').checked ? '1' : '0';
     var _as = document.getElementById('awg_autostart');
@@ -3767,6 +3786,9 @@ function loadGeoSettings(){
     // nft-queue) is detected.
     var ndi = document.getElementById('awg_no_dns_intercept');
     if(ndi) ndi.checked = (custom_settings.awg_no_dns_intercept === '1');
+    // WebRTC leak protection: 0 (default) | vpn | block — same rule as webrtc_mode() in the backend
+    var wr = document.getElementById('awg_webrtc');
+    if(wr) wr.value = /^(vpn|block)$/.test(custom_settings.awg_webrtc || '') ? custom_settings.awg_webrtc : '0';
     // Kill-switch (default off — preserves prior fail-open behavior unless the user opts in)
     var ks = document.getElementById('awg_killswitch');
     if(ks) ks.checked = (custom_settings.awg_killswitch === '1');
@@ -5253,6 +5275,7 @@ function updateStatusUI(s){
     renderGeoMatchallWarning(s);
     renderNoHandshakeWarning(s);
     renderProbeSilentWarning(s);
+    renderWebrtcNote(s);
     renderConfPendingWarning(s);
 }
 
@@ -5482,6 +5505,21 @@ function renderProbeSilentWarning(s){
         el.style.display = 'none'; el.innerHTML = ''; return;
     }
     el.innerHTML = T('PROBE_SILENT', escHtml(String(s.probe_hosts || '').replace(/ +/g, ', ')));
+    el.style.display = '';
+}
+
+// Note under the WebRTC protection select (1.5.31): the option is saved as on, but the backend
+// could not put it into effect, or not all of it. status.webrtc = "vpn" / "block" (in effect),
+// "partial" (some of its rules are missing), "nomatch" (this router's iptables cannot recognise
+// STUN), "error" (the rules did not get in), "" (off, stopped).
+function renderWebrtcNote(s){
+    var el = document.getElementById('awg_webrtc_note');
+    if(!el) return;
+    var key = { nomatch: 'WEBRTC_NOMATCH', error: 'WEBRTC_ERROR', partial: 'WEBRTC_PARTIAL' }[(s && s.webrtc) || ''];
+    if(!key || !s.running || s.starting || s.stopping){
+        el.style.display = 'none'; el.textContent = ''; return;
+    }
+    el.textContent = T(key);
     el.style.display = '';
 }
 
@@ -6431,6 +6469,18 @@ function initAutocompleteIp(){
                     <td>
                         <label><input type="checkbox" id="awg_block_ipv6_dns"> <span data-i18n="LBL_BLOCK_IPV6_DNS" style="color:#FFCC00;">Block resolving IPv6 addresses in DNS (filter-AAAA)</span></label>
                         <div class="awg-hint" data-i18n="HINT_IPV6_DNS">Critical for reliable Geo routing. Stops dual-stack (IPv4+IPv6) domains from bypassing the VPN over IPv6.</div>
+                    </td>
+                </tr>
+                <tr>
+                    <th data-i18n="TH_WEBRTC">WebRTC leak protection</th>
+                    <td>
+                        <select id="awg_webrtc" class="input_option" aria-label="WebRTC leak protection" data-i18n-aria="ARIA_WEBRTC">
+                            <option value="0" data-i18n="OPT_WEBRTC_OFF">Off</option>
+                            <option value="vpn" data-i18n="OPT_WEBRTC_VPN">WebRTC through the VPN</option>
+                            <option value="block" data-i18n="OPT_WEBRTC_BLOCK">Block WebRTC</option>
+                        </select>
+                        <div id="awg_webrtc_note" style="display:none; margin-top:4px; color:#FFCC00; font-size:11px; line-height:1.4;"></div>
+                        <details class="awg-hint" data-i18n-html="HINT_WEBRTC_HTML"><summary>With a «Geo» policy a website can learn your real address through WebRTC even though the site itself opens through the VPN. Off by default. <u>Details</u></summary><b>Where the leak comes from.</b> WebRTC is the browser's built-in technology for calls. On a page's request the browser asks a STUN server «which address do you see me from?». That server is not on the Geo lists, so the question goes directly, and the page gets your provider's address. Devices with the «VPN: all traffic» policy have no such leak if IPv6 is off on the router: all of their IPv4 goes through the tunnel.<br><b>WebRTC through the VPN</b> — for devices with a Geo policy, WebRTC connections go through the tunnel, and sites see the VPN server's address. Calls keep working, but through the VPN, i.e. with a higher delay. Mind this: sites you open directly will see the VPN address over WebRTC too. With a policy in the «Lists go direct, everything else via VPN» mode WebRTC takes the tunnel anyway; only a STUN server that is on its lists is asked directly (blocking covers that one too). Mind this in the advice below: with such a policy it is the other way round, its lists go directly and its «Pointwise exclusions» go through the VPN.<br><b>Block WebRTC</b> — questions to STUN servers are dropped, so a page learns neither your address nor the VPN server's from them. Calls in the browser stop working or go on over TCP past the VPN (Google Meet, Teams, Webex), and calls in messengers partly stop working.<br><b>Exceptions.</b> Addresses from the policy's «Pointwise exclusions» are left alone. The same goes for connections inside your network, for Tailscale and Syncthing. Other programs and devices that need your real address for direct connections (Moonlight, an IP phone, a game console, a call server of your own) may stop connecting directly: add their STUN server to the «Pointwise exclusions» or give the device the «Direct» policy. Any website can learn your address through an excluded server too, so do not exclude shared ones such as stun.l.google.com.<br><b>IPv6</b> does not enter the tunnel, so with the protection on WebRTC over IPv6 is refused for the whole network, and browsers fall back to IPv4.<br><b>After switching</b> press «Apply» and reload the page. Finish running calls before you switch the protection on, change its mode or the policies, or restart the VPN: a call may break off, and one that goes through the VPN may go on directly.<br><b>How to check.</b> Add the test site (browserleaks.com, for example) to Geo, so that it opens through the VPN. The WebRTC address must then equal the page's ordinary address, i.e. the VPN's, or be absent with blocking. A test site opened directly shows your provider's address as the ordinary one and may call the difference a leak.<br><b>What it does not cover:</b> an ordinary request from a page to an address that goes past the VPN (any site can learn your address that way, with no WebRTC at all) and WebRTC over TCP on any port except 3478 and 5349 (usually 443 and 80). A browser can also tell a page the device's IPv6 address by itself once you have allowed that page the microphone or the camera (Chrome on Android even without that). If a service still recognises you, add its domains to Geo or give the device «VPN: all traffic»: with IPv6 off on the router that is the only complete protection.</details>
                     </td>
                 </tr>
                 <tr>

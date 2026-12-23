@@ -4,7 +4,7 @@
 # Userspace amneziawg-go, per-device policy routing, GeoIP/GeoSite
 # =============================================================
 
-AWG_VERSION="1.5.30"
+AWG_VERSION="1.5.31"
 ADDON_DIR="/jffs/addons/amneziawg"
 AWG_DIR="/opt/amneziawg"
 CONF="$AWG_DIR/awg0.conf"
@@ -93,6 +93,8 @@ SCRIPT_NAME="amneziawg"
 RT_TABLE=300
 AWG_CHAIN="AWG"
 AWG_PRIO_CHAIN="AWG_PRIO"   # priority-over-xray chain, hooked FIRST in mangle PREROUTING
+RTC_CHAIN="AWG_RTC"         # WebRTC leak protection: the UDP of Geo devices is looked at for STUN here
+RTC_STATE="/tmp/.awg_webrtc"   # "<vpn|block> <u32|string> <iptables used> [no-jump] [no-xray] [no-ipv6]" as installed (the last words = what is missing, webrtc_gap), or "<vpn|block> <nomatch|error>" when it could not be; absent = off
 LOCKDIR="/tmp/.awg_lock"
 # Per-instance daemon telemetry files. Variables (not literals) so the SERVER role script
 # (amneziawg_server.sh), which sources this file in lib mode and overrides IFACE/LOCKDIR/
@@ -2968,7 +2970,12 @@ resolve_domain_v4(){
 setup_ipv6_block(){
     local ipv6_svc
     ipv6_svc=$(nvram get ipv6_service 2>/dev/null)
-    [ "$ipv6_svc" = "disabled" ] || [ -z "$ipv6_svc" ] && return 0
+    if [ "$ipv6_svc" = "disabled" ] || [ -z "$ipv6_svc" ]; then
+        webrtc_gap no-ipv6 0
+        # Switched off while the WebRTC rules stood: they go. (No answer from nvram is not "switched off".)
+        [ -n "$ipv6_svc" ] && [ -f /proc/net/ip6_tables_names ] && webrtc_v6_drop
+        return 0
+    fi
     # Idempotent (-C guard) so setup_firewall can re-assert it on every Apply without
     # stacking duplicates. setup_firewall is the single rebuild point that all three trigger
     # paths (do_start, do_firewall_restart, awgsaveconf) hit, so the IPv6 block stays
@@ -2977,11 +2984,13 @@ setup_ipv6_block(){
         || ip6tables -I FORWARD -i br0 -o "$IFACE" -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null
     ip6tables -C FORWARD -i "$IFACE" -o br0 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null \
         || ip6tables -I FORWARD -i "$IFACE" -o br0 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null
+    webrtc_v6_sync
 }
 
 cleanup_ipv6_block(){
     ip6tables -D FORWARD -i br0 -o "$IFACE" -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null
     ip6tables -D FORWARD -i "$IFACE" -o br0 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null
+    webrtc_v6_drop
 }
 
 # Remove ONLY the global :53 DNS-interception rules (DNAT + DoH/DoT REJECTs). Factored out of
@@ -3301,7 +3310,8 @@ reconcile_owned_sets(){
 }
 
 # Fingerprint of everything that determines the AWG chain's rule content: header exclusions
-# (lan/srv/endpoint), the device list + policies, the default policy, and each geo policy's
+# (lan/srv/endpoint), the device list + policies, the default policy, the WebRTC protection (with
+# the tunnel address its rules name), and each geo policy's
 # mode + set availability (emit_geo_rules skips a missing/foreign set, which changes the chain
 # — so availability is part of the identity). Same inputs -> same chain, so a matching
 # fingerprint lets setup_firewall keep the LIVE chain untouched (the sets under it were already
@@ -3309,6 +3319,7 @@ reconcile_owned_sets(){
 chain_state_sig(){
     {
         echo "v1|$1|$2|$3|$4|$FWMARK|$RT_TABLE|$AWG_CHAIN"
+        [ "$(webrtc_mode)" = off ] || echo "rtc|$(webrtc_mode)|$(tun_ip4)"
         cat "$CLIENTS_FILE" 2>/dev/null
         local _gid _set _exc
         for _gid in $(geo_ids); do
@@ -3393,8 +3404,10 @@ cleanup_firewall(){
     iptables -t mangle -X "$AWG_CHAIN" 2>/dev/null
 
     # Remove the Xray-priority chain (hooked ahead of XRAYUI) too — it lives and dies with our
-    # firewall.
+    # firewall. The WebRTC chain goes last: both of the others jump to it.
     cleanup_xray_priority
+    webrtc_chain_drop
+    rm -f "$RTC_STATE"
 
     # Remove every copy of our policy ip rules (prio 97-100 + table/fwmark fallback)
     drain_ip_rules
@@ -4404,12 +4417,382 @@ reload_dnsmasq(){
     ) </dev/null >/dev/null 2>&1 &
 }
 
+# --- WebRTC leak protection (awg_webrtc = vpn | block, off by default; 1.5.31) ---
+# Under a Geo policy that tunnels only the listed addresses, a page opened through the VPN can
+# still have the browser ask a STUN server "which address do you see me from?". That server is on
+# no list, so the question leaves through the provider, and the page's script reads the provider's
+# address. ("VPN: all traffic" has no such leak: all IPv4 is tunnelled. A policy that tunnels
+# everything EXCEPT its list has none either, short of a STUN server that is on that list — a
+# country list holds some.)
+#
+# STUN is recognised by content, not by port: the magic cookie 0x2112A442 (RFC 5389) sits four
+# bytes into the UDP payload of every STUN message, and servers answer on 443, 80 or 19302 as
+# readily as on 3478.
+#
+# What is routed is the FLOW: its first packet decides, and nothing changes afterwards. Every
+# shortcut was tried in a lab with real browsers and breaks something real:
+#   * marking the STUN packets alone — the media of the same flow then leaves through the
+#     provider while its NAT mapping belongs to the tunnel: no call ever connects;
+#   * marking the usual STUN ports — other ports still leak, and peer-to-peer calls fail: the
+#     far end is told the VPN address while the packets come from the provider's;
+#   * remembering flows in an ipset — a flow already running when the rule appears is torn in
+#     two, and a STUN/TURN server INSIDE the LAN behind a port forward goes silent, because its
+#     answers carry the cookie as well.
+# Conntrack already keeps the memory this needs: once the first packet has left through the
+# tunnel, MASQUERADE has given the flow the tunnel's address, and that address stays its reply
+# destination for as long as the flow lives. Hence the two rules of the vpn mode — "first packet
+# + cookie" and "reply destination = the tunnel's address". (Not CONNMARK: the ctmark belongs to
+# the firmware's AiProtection/QoS, see flush_conntrack.)
+#
+# TURN over TCP goes the same way, by port (3478, 5349): the first packet of a TCP connection
+# carries nothing to recognise, and unlike with UDP these ports serve little else — anti-fraud
+# scripts ask over UDP and TCP at once. Not covered, and said so on the page: TURN over TCP on
+# other ports (443 and 80 as a rule, with TLS or without), and any plain request to an address
+# outside the lists. Nor is a STUN server at the VPN server's own address: the chains let that
+# address go directly before they come to the devices.
+webrtc_mode(){
+    local _m
+    _m=$(get_setting awg_webrtc)
+    case "$_m" in vpn|block) echo "$_m" ;; *) echo off ;; esac
+}
+
+# The tunnel's own IPv4 address — what MASQUERADE puts on everything that leaves through it.
+tun_ip4(){
+    ip -4 addr show "$IFACE" 2>/dev/null | awk '/inet /{sub(/\/.*/, "", $2); print $2; exit}'
+}
+
+# Run an iptables/ip6tables command and wait out the xtables lock (rc 4 — see ipt_add_once)
+# instead of reading it as a verdict on the rule. Any other code is returned as it is; the first
+# line of what the tool said on stderr is left in IPT_ERR. A lock that stays taken is waited for
+# twice, 8 s in all; from then on calls fail at once until one gets through again (IPT_SLEPT):
+# 4 s for each of thirty devices, with the operation lock held, would be worse than a missing rule.
+ipt_wait(){
+    local _n=0 _rc
+    while :; do
+        IPT_ERR=$("$@" 2>&1 >/dev/null); _rc=$?
+        # Quoted: the routers' ash (BusyBox 1.25.1) ends an unquoted word at a line break even
+        # inside ${}, and then cannot parse this whole file.
+        IPT_ERR="${IPT_ERR%%
+*}"
+        [ $_rc -eq 4 ] || { IPT_SLEPT=0; return $_rc; }
+        _n=$((_n + 1))
+        if [ $_n -ge 5 ] || [ "${IPT_SLEPT:-0}" -ge 8 ]; then return 4; fi
+        IPT_SLEPT=$((${IPT_SLEPT:-0} + 1))
+        sleep 1
+    done
+}
+
+# Match words for "a STUN message, unless it is Tailscale's or Syncthing's". $1 = 4 | 6 (IP version),
+# $2 = u32 | string. None of them holds a space or a glob, so callers expand this unquoted.
+# Both learn their address by STUN from the very socket that carries their traffic, announce it to
+# their peers and go on in a protocol of their own. Told the VPN's address, they would be sought
+# there while their packets come from the provider's — and drop to slow relays. Their requests are
+# signed: the first attribute is SOFTWARE, "tailnode" for Tailscale and empty for Syncthing. Browsers
+# send none, and a web page cannot make them. (Only these two texts, not "any SOFTWARE": the RFC
+# recommends the attribute to everybody, a browser may yet begin to send it.)
+webrtc_stun_match(){
+    case "$1:$2" in
+        # Offsets from the start of the IP header; 0>>22&0x3C is the length of an IPv4 header.
+        4:u32) echo '-m u32 --u32 0>>22&0x3C@12=0x2112A442 -m u32 ! --u32 0>>22&0x3C@28=0x80220008&&0>>22&0x3C@32=0x7461696C&&0>>22&0x3C@36=0x6E6F6465 -m u32 ! --u32 0>>22&0x3C@28=0x80220000' ;;
+        6:u32) echo '-m u32 --u32 52=0x2112A442 -m u32 ! --u32 68=0x80220008&&72=0x7461696C&&76=0x6E6F6465 -m u32 ! --u32 68=0x80220000' ;;
+        # The same places for an IP header without options. --to is the last offset the text may
+        # START at on the routers' kernels (it must END there on new ones); from = to never matches.
+        # The attribute's type belongs to the text: in a check between two browsers a user name
+        # stands at the same place, and the page chooses it — "tailnode" alone would let it out.
+        4:string) echo '-m string --algo bm --from 32 --to 36 --hex-string |2112a442| -m string ! --hex-string |80220008|tailnode --algo bm --from 48 --to 60 -m string ! --hex-string |80220000| --algo bm --from 48 --to 52' ;;
+        6:string) echo '-m string --algo bm --from 52 --to 56 --hex-string |2112a442| -m string ! --hex-string |80220008|tailnode --algo bm --from 68 --to 80 -m string ! --hex-string |80220000| --algo bm --from 68 --to 72' ;;
+    esac
+}
+
+# How can THIS router recognise STUN, and with which program? $1 = 4 | 6 (IP version). Tried out
+# in a scratch chain that nothing jumps to. Prints "<u32|string> <iptables to add the rules with>";
+# when nothing works, prints what was answered and returns 1 (4 = the lock stayed busy, which says
+# nothing about the router).
+#   * The one on PATH is not always the one that can: Entware's build has kept only the newest form
+#     of the conntrack match, and a 2.6.36 kernel (RT-AC68U and kin) does not have it — there the
+#     firmware's own program has to add the rules.
+#   * "Works" includes that every program on the box can LIST the rule: a listing aborts at the
+#     first match it has no library for, and a dump cut short there would hide the TPROXY/NFQUEUE
+#     rules that xray_redirect_active and zapret_active look for.
+webrtc_probe(){
+    local _t="${RTC_CHAIN}_T" _tool=iptables _tb=mangle _w _b _k _rc _ret=1 _err=""
+    if [ "$1" = 6 ]; then _tool=ip6tables; _tb=filter; fi
+    for _w in "$_tool" "/usr/sbin/$_tool" "/sbin/$_tool"; do
+        [ "$_w" = "$_tool" ] || [ -x "$_w" ] || continue
+        for _k in u32 string; do
+            ipt_wait "$_tool" -t $_tb -N "$_t" || ipt_wait "$_tool" -t $_tb -F "$_t"
+            [ $? -ne 4 ] || { echo "$IPT_ERR"; return 4; }
+            ipt_wait "$_w" -t $_tb -A "$_t" -p udp -m conntrack --ctstate NEW $(webrtc_stun_match "$1" "$_k") -j RETURN
+            _rc=$?
+            if [ $_rc -eq 0 ]; then
+                for _b in "$_tool" "/usr/sbin/$_tool" "/sbin/$_tool"; do
+                    [ "$_b" = "$_tool" ] || [ -x "$_b" ] || continue
+                    ipt_wait "$_b" -t $_tb -S "$_t"; _rc=$?
+                    [ $_rc -eq 0 ] || break
+                done
+            fi
+            [ $_rc -eq 0 ] || _err="${_err:+$_err; }$_w $_k: ${IPT_ERR:-rc=$_rc}"
+            ipt_wait "$_tool" -t $_tb -F "$_t"
+            ipt_wait "$_tool" -t $_tb -X "$_t"
+            if [ $_rc -eq 0 ]; then echo "$_k $_w"; return 0; fi
+            # Locked for seconds. Should the lock come free now, the next match would get in and be
+            # chosen, although this one works here just as well.
+            [ $_rc -eq 4 ] && { _ret=4; break 2; }
+        done
+    done
+    echo "$_err"
+    return $_ret
+}
+
+# The protection is switched on but cannot be installed. $1 = mode, $2 = nomatch | error (the
+# page explains it, see update_status), $3 = the journal text.
+webrtc_fail(){
+    echo "$1 $2" > "$RTC_STATE"
+    log_msg "WARNING: WebRTC protection is NOT active — $3"
+}
+
+# The protection is installed, but a part of it is missing: note that in RTC_STATE, for the page.
+# $1 = no-jump (the rules of a device), no-xray (the same next to Xray), no-ipv6; $2 = 1 missing,
+# 0 in place again.
+webrtc_gap(){
+    local _m="" _k="" _ipt="" _gaps=""
+    { read -r _m _k _ipt _gaps < "$RTC_STATE"; } 2>/dev/null
+    case "$_k" in u32|string) ;; *) return 0 ;; esac
+    case " $_gaps " in
+        *" $1 "*) [ "$2" = 0 ] || return 0; _gaps=$(echo " $_gaps " | sed "s/ $1 / /") ;;
+        *)        [ "$2" = 0 ] && return 0; _gaps="$_gaps $1" ;;
+    esac
+    echo "$_m" "$_k" "$_ipt" $_gaps > "$RTC_STATE"
+}
+
+# One rule of RTC_CHAIN, added with the program webrtc_probe chose ($_ipt of webrtc_chain_build).
+# Once a rule has been refused the chain will be thrown away: no point in the rest of them.
+_rtc_add(){
+    [ "$AWG_RTC_RETRY" = 1 ] && return 1
+    ipt_wait "$_ipt" -t mangle -A "$RTC_CHAIN" "$@" || _rtc_refused $? "$@"
+}
+
+# A rule was refused: $1 = with which code, the rest = the rule. Remembered for the caller's report,
+# and for the next Apply to try again — returns 1. Unless it is the device's address that iptables
+# cannot read (a typo, a host name, IPv6): code 2, and again for a rule that holds nothing else. The
+# device's Geo rules and ip rules have failed on it just the same, and no retry would help; so it is
+# left out, returns 0, and does not take the protection from all the other devices.
+_rtc_refused(){
+    local _r=$1 _e=$IPT_ERR; shift
+    case "$_r $1 $2" in
+        '2 -s '*)   set -- "$1" "$2" ;;
+        '2 -m mac') set -- "$1" "$2" "$3" "$4" ;;
+        *)          _r=0 ;;
+    esac
+    if [ $_r -eq 2 ]; then
+        ipt_wait iptables -t mangle -C PREROUTING "$@" -j RETURN
+        if [ $? -eq 2 ]; then
+            log_msg "WebRTC protection: a device is left out, iptables does not accept its address ($_e)"
+            return 0
+        fi
+    fi
+    AWG_RTC_RETRY=1; AWG_RTC_ERR=$_e
+    return 1
+}
+
+# (Re)build RTC_CHAIN for the saved mode; $1 = the default policy. Called before the main chain
+# is flushed, so a rebuild's marking gap does not grow by it. Leaves behind, for the rest of this
+# setup_firewall run: AWG_RTC_MODE — the mode, or empty for "emit no jump" (switched off, or not
+# installable: said in the journal and, through RTC_STATE, on the page); AWG_RTC_RETRY=1 — a rule
+# did not get in, so the chain must not be taken for finished. All or nothing: STUN sent into the
+# tunnel without the rule that keeps the rest of its flow there would only break calls.
+webrtc_chain_build(){
+    local _mode _tip="" _k _ipt _rc dev_id name policy mac
+    AWG_RTC_MODE=""; AWG_RTC_USED=0; AWG_RTC_RETRY=0; AWG_RTC_ERR=""
+    rm -f "$RTC_STATE"
+    _mode=$(webrtc_mode)
+    [ "$_mode" = off ] && return 0
+    if [ "$_mode" = vpn ]; then
+        _tip=$(tun_ip4)
+        if [ -z "$_tip" ]; then
+            AWG_RTC_RETRY=1
+            webrtc_fail "$_mode" error "$IFACE has no IPv4 address yet to recognise its flows by; press Apply again"
+            return 1
+        fi
+    fi
+    _k=$(webrtc_probe 4); _rc=$?
+    if [ $_rc -eq 4 ]; then
+        AWG_RTC_RETRY=1
+        webrtc_fail "$_mode" error "iptables stayed locked by another program; press Apply again"
+        return 1
+    elif [ $_rc -ne 0 ]; then
+        webrtc_fail "$_mode" nomatch "this router's iptables cannot recognise STUN ($_k). Use the «VPN: all traffic» policy for the devices that need it"
+        return 1
+    fi
+    _ipt=${_k#* }; _k=${_k%% *}
+
+    # A chain that could not be emptied: its old rules would stand, and decide, before the new ones.
+    ipt_wait iptables -t mangle -N "$RTC_CHAIN" || ipt_wait iptables -t mangle -F "$RTC_CHAIN" || _rtc_refused $?
+    # Bound for the tunnel already: a listed address, an "all traffic" device keyed by MAC.
+    _rtc_add -m mark --mark "$FWMARK" -j RETURN
+    [ "$_mode" = vpn ] && _rtc_add -m conntrack --ctrepldst "$_tip" -j MARK --set-mark "$FWMARK"
+    # CONFIRMED = not the first packet of its flow (an entry is confirmed when that one leaves).
+    _rtc_add -m conntrack --ctstatus CONFIRMED -j RETURN
+    # Not the Internet: other LAN segments and VLANs, VPN-server clients, overlay networks, the
+    # fake addresses of a local proxy. A camera or a NAS there is watched over WebRTC as well.
+    _rtc_add -d 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15 -j RETURN
+    # A Geo default policy jumps here for every source. "Direct" and "all traffic" devices are not
+    # its business, but those keyed by IP have no RETURN in the main chain — ip rules 97/99 route
+    # them. (Keyed by MAC: a RETURN or the mark stops them before this point.)
+    case "$1" in
+        vpn_geo|vpn_geo_*)
+            if [ -f "$CLIENTS_FILE" ]; then
+                while IFS=',' read -r dev_id name policy mac || [ -n "$dev_id" ]; do
+                    dev_id=$(echo "$dev_id" | tr -d ' '); policy=$(echo "$policy" | tr -d ' '); mac=$(echo "$mac" | tr -d ' ')
+                    [ -n "$dev_id" ] && [ -z "$mac" ] || continue
+                    case "$policy" in direct|vpn_all) _rtc_add -s "$dev_id" -j RETURN ;; esac
+                done < "$CLIENTS_FILE"
+            fi ;;
+    esac
+    # NEW leaves out what a firmware helper expects as part of another session (SIP media). TCP
+    # is here only when bound for the TURN ports, see webrtc_jump.
+    if [ "$_mode" = vpn ]; then set -- -j MARK --set-mark "$FWMARK"; else set -- -j DROP; fi
+    _rtc_add -p udp -m conntrack --ctstate NEW $(webrtc_stun_match 4 "$_k") "$@"
+    _rtc_add -p tcp -m conntrack --ctstate NEW "$@"
+    if [ "$AWG_RTC_RETRY" = 1 ]; then
+        ipt_wait iptables -t mangle -F "$RTC_CHAIN"
+        webrtc_fail "$_mode" error "a rule could not be added (${AWG_RTC_ERR:-no message}); press Apply again"
+        return 1
+    fi
+    echo "$_mode $_k $_ipt" > "$RTC_STATE"
+    AWG_RTC_MODE="$_mode"
+    return 0
+}
+
+# Show one device's UDP, and its TCP to the TURN ports, to RTC_CHAIN. $1 = the chain to jump from,
+# the rest = the device's selector (none = the default policy). In AWG_PRIO the mode vpn needs a third
+# rule: RTC_CHAIN only marks, and what does not leave the table there Xray takes after all.
+webrtc_jump(){
+    local _c="$1" _r _r2=0; shift
+    ipt_wait iptables -t mangle -A "$_c" "$@" -p udp -j "$RTC_CHAIN" \
+        && ipt_wait iptables -t mangle -A "$_c" "$@" -p tcp -m multiport --dports 3478,5349 -j "$RTC_CHAIN"
+    _r=$?
+    if [ "$_c" = "$AWG_PRIO_CHAIN" ] && [ "$(webrtc_live_mode)" = vpn ]; then
+        ipt_wait iptables -t mangle -A "$_c" "$@" -m mark --mark "$FWMARK" -j ACCEPT || _r2=$?
+        [ $_r -ne 0 ] || _r=$_r2
+    fi
+    if [ $_r -eq 0 ]; then AWG_RTC_USED=1; return 0; fi
+    _rtc_refused $_r "$@" && return 0
+    if [ "$_c" = "$AWG_PRIO_CHAIN" ]; then
+        # Said right here: setup_firewall has summed up by now, and the watchdog does not run it.
+        webrtc_gap no-xray 1
+        log_msg "WARNING: WebRTC protection next to Xray does not cover every Geo device — a rule could not be added (${AWG_RTC_ERR:-no message}); press Apply again"
+    else
+        webrtc_gap no-jump 1
+    fi
+    return 1
+}
+
+# Mode of the chain that is really installed, empty = none. From the state file, because
+# setup_xray_priority also runs from the watchdog, in a process that never built the chain.
+webrtc_live_mode(){
+    local _m="" _k="" _rest
+    { read -r _m _k _rest < "$RTC_STATE"; } 2>/dev/null
+    case "$_k" in u32|string) echo "$_m" ;; esac
+}
+
+# Only once nothing jumps to the chain any more: iptables refuses to delete it otherwise.
+webrtc_chain_drop(){
+    iptables -t mangle -F "$RTC_CHAIN" 2>/dev/null
+    iptables -t mangle -X "$RTC_CHAIN" 2>/dev/null
+}
+
+# IPv6 never enters the tunnel, so a STUN exchange over it names the provider whatever happens to
+# IPv4 — and filter-AAAA does not help: a page may name a STUN server by address. While the
+# protection is on, STUN and TURN on their way out over IPv6 are refused and WebRTC falls back to
+# IPv4. For everybody, clients of the router's own VPN servers included: devices are keyed by their
+# IPv4 address, which says nothing about their IPv6. The rules sit in a chain of their own
+# (RTC_CHAIN again, in the IPv6 filter table): one program cannot -C or -D by text a conntrack rule
+# that the other has added (see webrtc_probe), but either can flush a chain and remove a bare jump.
+#
+# Xray in "redirect all" mode takes IPv6 as well: in mangle PREROUTING, and what it has taken never
+# comes to FORWARD. While AWG_PRIO is hooked in ahead of it, the same two matches stand at the top of
+# that table too, with ACCEPT — that ends the table, so Xray's rule does not see what is to be refused
+# further on. (The hook decides, not "is Xray there": it may be away for the moment in which a
+# firewall restart brings us here, and nobody would come back for the missing part.)
+#
+# Called from setup_ipv6_block, i.e. only while IPv6 is enabled on the router, and from
+# webrtc_v6_follow_xray. Needs the IPv4 side in place (webrtc_live_mode) and a device that uses the
+# VPN at all.
+webrtc_v6_sync(){
+    local _need=0 _tb _at _do _k _ipt
+    # Switched on, yet nothing on record: an Apply is building the IPv4 side at this very moment. It
+    # comes here itself when that is done; until then the refusal stays as it is.
+    [ -f "$RTC_STATE" ] || [ "$(webrtc_mode)" = off ] || return 0
+    if [ -n "$(webrtc_live_mode)" ]; then
+        case "$(get_setting awg_default_policy)" in
+            ''|direct) [ -n "$(awk -F, '$3 ~ /^ *vpn_/ { print "y"; exit }' "$CLIENTS_FILE" 2>/dev/null)" ] && _need=1 ;;
+            *)         _need=1 ;;
+        esac
+    fi
+    webrtc_gap no-ipv6 0      # set again below if it comes to that
+    if [ "$_need" = 0 ]; then webrtc_v6_drop; return 0; fi
+    for _tb in filter mangle; do
+        if [ $_tb = filter ]; then
+            _at='FORWARD ! -o br+'; _do='REJECT --reject-with icmp6-adm-prohibited'
+        else
+            _at=PREROUTING; _do=ACCEPT
+            ipt_wait iptables -t mangle -C PREROUTING -j "$AWG_PRIO_CHAIN"
+            case $? in 0|4) ;; *) webrtc_v6_drop mangle; break ;; esac      # 4 = no telling: as if it were there
+        fi
+        ipt_wait ip6tables -t $_tb -C $_at -j "$RTC_CHAIN" \
+            && [ "$(ip6tables -t $_tb -S "$RTC_CHAIN" 2>/dev/null | grep -c -- " -j ${_do%% *}")" = 2 ] && continue
+        webrtc_v6_drop ${_tb#filter}      # for the refusal: both parts
+        if _k=$(webrtc_probe 6); then
+            _ipt=${_k#* }; _k=${_k%% *}
+            ipt_wait ip6tables -t $_tb -N "$RTC_CHAIN"
+            if ipt_wait "$_ipt" -t $_tb -A "$RTC_CHAIN" -p tcp -m multiport --dports 3478,5349 -m conntrack --ctstate NEW -j $_do \
+                && ipt_wait "$_ipt" -t $_tb -A "$RTC_CHAIN" -p udp -m conntrack --ctstate NEW $(webrtc_stun_match 6 "$_k") -j $_do \
+                && ipt_wait ip6tables -t $_tb -I $_at -j "$RTC_CHAIN"; then
+                [ $_tb = mangle ] || log_msg "WebRTC protection: STUN over IPv6 is refused for the whole network (IPv6 does not enter the tunnel) — WebRTC falls back to IPv4"
+                continue
+            fi
+            _k=$IPT_ERR
+            webrtc_v6_drop ${_tb#filter}
+        fi
+        webrtc_gap no-ipv6 1
+        log_msg "WARNING: WebRTC protection covers IPv4 only — the IPv6 rules could not be added (${_k:-no message}), and WebRTC over IPv6 bypasses the VPN. Turn IPv6 off on the router if you do not need it"
+        break
+    done
+    return 0
+}
+
+# Xray has come or gone (seen by the watchdog): the rules next to it follow. The refusal stands only
+# where IPv6 is on, which spares the watchdog the nvram read of setup_ipv6_block.
+webrtc_v6_follow_xray(){
+    ipt_wait ip6tables -C FORWARD ! -o br+ -j "$RTC_CHAIN" && webrtc_v6_sync
+}
+
+# $1 = mangle: only the part next to Xray. It goes first in any case: without the refusal behind it,
+# it would send STUN straight to the provider.
+webrtc_v6_drop(){
+    local _tb _at _n
+    for _tb in ${1:-mangle filter}; do
+        # A table that nobody uses: looking into it would only load its module.
+        if [ -f /proc/net/ip6_tables_names ] && ! grep -qx $_tb /proc/net/ip6_tables_names; then continue; fi
+        [ $_tb = filter ] && _at='FORWARD ! -o br+' || _at=PREROUTING
+        _n=0
+        while [ $_n -lt 10 ] && ipt_wait ip6tables -t $_tb -D $_at -j "$RTC_CHAIN"; do _n=$((_n + 1)); done
+        ip6tables -t $_tb -F "$RTC_CHAIN" 2>/dev/null
+        ip6tables -t $_tb -X "$RTC_CHAIN" 2>/dev/null
+    done
+}
+
 # Append a geo policy's mangle marking rules to AWG_CHAIN, honoring its mode (include/exclude)
 # and exclusion set. $1 = geo policy id; $2.. = the iptables match tokens that scope the rule to
 # one device (e.g. "-m mac --mac-source AA:BB" or "-s 1.2.3.4"), or NOTHING for the default
 # policy. All marking is 0x100 -> RT_TABLE (one tunnel). Verdict per the design table:
 #   include (mode=vpn):   EXC -> direct (RETURN); INC -> VPN (MARK); rest -> direct
 #   exclude (mode=direct): EXC -> VPN (MARK); INC -> direct (RETURN); rest -> VPN (MARK)
+# With the WebRTC protection on, the device's UDP is also shown to RTC_CHAIN, always after EXC, so
+# the policy's exceptions are left alone: protection "vpn" — what include mode would send direct;
+# protection "block" — in both modes, before INC (neither the provider's nor the VPN's address is
+# to get out).
 # A PER-DEVICE call (a selector is present) is TERMINAL: include mode ends with a RETURN so the
 # device's non-matched traffic does NOT fall through to the default-policy rule (which would
 # also route it by the "common" default set). The default-policy call (no selector) is the
@@ -4425,13 +4808,16 @@ emit_geo_rules(){
         # exclude: EXC -> VPN; INC -> direct (terminal RETURN); rest -> VPN (the trailing MARK
         # fully decides the device, so no extra terminal RETURN is needed).
         [ "$have_exc" = 1 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j MARK --set-mark "$FWMARK"
+        [ "$AWG_RTC_MODE" = block ] && webrtc_jump "$AWG_CHAIN" "$@"
         iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j RETURN
         iptables -t mangle -A "$AWG_CHAIN" "$@" -j MARK --set-mark "$FWMARK"
     else
         # include: EXC -> direct; INC -> VPN; then (per-device only) RETURN so the rest stays
         # direct instead of inheriting the default policy.
         [ "$have_exc" = 1 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j RETURN
+        [ "$AWG_RTC_MODE" = block ] && webrtc_jump "$AWG_CHAIN" "$@"
         iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j MARK --set-mark "$FWMARK"
+        [ "$AWG_RTC_MODE" = vpn ] && webrtc_jump "$AWG_CHAIN" "$@"
         [ "$#" -gt 0 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -j RETURN
     fi
     return 0
@@ -4449,15 +4835,25 @@ emit_geo_rules(){
 # Geo priority is include-mode only for now; an exclude-mode policy is left to xray (logged).
 _xray_prio_geo(){
     local pgid="$1"; shift
-    local incset
+    local incset excset _rtc _noexc=""
     incset=$(geo_ipset "$pgid")
     ipset list "$incset" >/dev/null 2>&1 && geo_set_ours "$pgid" "$incset" || return 1
+    # WebRTC protection, placed as in emit_geo_rules: Xray would take the STUN flows otherwise.
+    # "block" comes first, for it covers an exclude-mode policy as well.
+    _rtc=$(webrtc_live_mode)
+    if [ -n "$_rtc" ]; then
+        excset=$(geo_exc_ipset "$pgid")
+        ipset list "$excset" >/dev/null 2>&1 && geo_set_ours "$pgid" "$excset" && _noexc="-m set ! --match-set $excset dst"
+    fi
+    [ "$_rtc" = block ] && webrtc_jump "$AWG_PRIO_CHAIN" "$@" $_noexc
     if [ "$(geo_mode "$pgid")" = direct ]; then
-        log_msg "NOTE: geo policy $pgid is exclude-mode — Xray-priority not applied to it (its traffic keeps using Xray)"
+        case "$_rtc" in block) _rtc=", except STUN: it is dropped" ;; vpn) _rtc=", STUN included" ;; esac
+        log_msg "NOTE: geo policy $pgid is exclude-mode — Xray-priority not applied to it (its traffic keeps using Xray$_rtc)"
         return 1
     fi
     iptables -t mangle -A "$AWG_PRIO_CHAIN" "$@" -m set --match-set "$incset" dst -j MARK --set-mark "$FWMARK"
     iptables -t mangle -A "$AWG_PRIO_CHAIN" "$@" -m set --match-set "$incset" dst -j ACCEPT
+    [ "$_rtc" = vpn ] && webrtc_jump "$AWG_PRIO_CHAIN" "$@" $_noexc
     # Per-device only (a selector was passed): RETURN the device's NON-geo traffic so it can't
     # inherit a vpn_all default blanket below and be forced into the tunnel — it keeps going to
     # Xray/direct, exactly as emit_geo_rules does for the main chain. The default-geo case (no
@@ -4472,6 +4868,7 @@ setup_xray_priority(){
         cleanup_xray_priority
         return 0
     fi
+    webrtc_gap no-xray 0      # the chain is built anew
 
     local lan_net endpoint srv_net default_policy
     lan_net=$(get_lan_net); endpoint=$(get_endpoint)
@@ -4544,6 +4941,7 @@ setup_xray_priority(){
 }
 
 cleanup_xray_priority(){
+    webrtc_gap no-xray 0      # nothing is missing from a chain that is not needed
     ipt_drain -t mangle -D PREROUTING -j "$AWG_PRIO_CHAIN"
     iptables -t mangle -F "$AWG_PRIO_CHAIN" 2>/dev/null
     iptables -t mangle -X "$AWG_PRIO_CHAIN" 2>/dev/null
@@ -4954,6 +5352,10 @@ setup_firewall(){
     if [ "$_chain_dirty" = 1 ]; then
     rm -f "$CHAIN_SIG_FILE"   # stale the moment we start touching the chain
 
+    # The chain the Geo rules below jump to when the WebRTC protection is on. Before the flush:
+    # finding out how to match STUN takes a dozen iptables calls.
+    webrtc_chain_build "$default_policy"
+
     # --- Create custom chain in mangle table ---
     iptables -t mangle -N "$AWG_CHAIN" 2>/dev/null || iptables -t mangle -F "$AWG_CHAIN"
 
@@ -5049,10 +5451,19 @@ setup_firewall(){
             log_msg "Default: direct"
             ;;
     esac
+    case "${AWG_RTC_MODE}:${AWG_RTC_USED}:${AWG_RTC_RETRY}" in
+        :*)        ;;   # switched off, or already reported as not installed
+        *:1)       log_msg "WARNING: WebRTC protection does not cover every Geo device — a rule could not be added (${AWG_RTC_ERR:-no message}); press Apply again" ;;
+        vpn:1:0)   log_msg "WebRTC protection: STUN of Geo devices, and the calls it opens, go through the VPN" ;;
+        block:1:0) log_msg "WebRTC protection: STUN of Geo devices is dropped — calls in the browser do not work or go on over TCP past the VPN" ;;
+        vpn:*)     log_msg "WebRTC protection: no rule installed over IPv4 — no working Geo policy sends only the listed addresses through the VPN (one that sends everything else there needs none: only a STUN server on its lists is asked directly)" ;;
+        *)         log_msg "WebRTC protection: no rule installed over IPv4 — no working Geo policy" ;;
+    esac
 
     # Chain now matches the fingerprint computed above — record it so the next unchanged
-    # Apply skips this whole block (and its marking gap) entirely.
-    printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"
+    # Apply skips this whole block (and its marking gap) entirely. (Not when a WebRTC rule did
+    # not get in for a passing reason: the next Apply is the retry.)
+    [ "$AWG_RTC_RETRY" = 1 ] || printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"
     fi   # end of the _chain_dirty rebuild block (hot apply)
 
     # --- Hook chain into PREROUTING (ipt_add_once: a lock-blip on the -C guard must not
@@ -5144,6 +5555,9 @@ setup_firewall(){
     #     tears itself down. Placed BEFORE flush_conntrack so the flush re-paths those devices'
     #     live xray-captured sessions onto the new chain in one shot. ---
     setup_xray_priority
+    # The option was switched off (or its chain could not be built): nothing jumps to it any more
+    # now that both chains above are rebuilt.
+    if [ "$_chain_dirty" = 1 ] && [ -z "$AWG_RTC_MODE" ]; then webrtc_chain_drop; fi
 
     # --- Flush conntrack of already-marked flows so they re-establish through the tunnel.
     #     NOTE: this re-routes only flows that ALREADY carry our fwmark; a device just
@@ -6145,6 +6559,27 @@ diag_marks(){
         }'
 }
 
+# WebRTC leak protection: the setting, what the last chain build really installed (RTC_STATE) and
+# whether its rules see traffic. The rules themselves are part of the diag_marks dump.
+diag_webrtc(){
+    local _s _c _n
+    _s=$(cat "$RTC_STATE" 2>/dev/null)
+    echo "webrtc protection    : setting=$(webrtc_mode), installed=${_s:-nothing}"
+    [ -n "$_s" ] || return 0
+    if _c=$(mangle_chain_counters "$RTC_CHAIN"); then
+        printf '%s\n' "$_c" | awk '
+            $3 == "MARK" && /ctrepldst/ { print "  packets of flows kept in the tunnel: " $1; next }
+            $3 == "MARK" || $3 == "DROP" { w = ($3 == "MARK") ? "sent into the tunnel" : "dropped"
+                print "  " (($4 == "tcp") ? "TURN over TCP" : "STUN flows   ") " " w ": " $1 }'
+        echo "  jumps from the Geo rules: $(mangle_dump | grep -c -- "-j $RTC_CHAIN\$")"
+    else
+        echo "  (chain $RTC_CHAIN is absent)"
+    fi
+    # Both ways of matching print the cookie: u32 as 0x2112a442, string as |2112a442|.
+    _n=$(ip6tables -L "$RTC_CHAIN" -v -n -x 2>/dev/null | awk '/2112a442/ { print $1 " packet(s)"; exit }')
+    echo "  STUN refused over IPv6: ${_n:-no rule (IPv6 is off on the router, no device uses the VPN, the protection is not installed over IPv4, or the rule could not be added — see the journal)}"
+}
+
 # Read-only facts about the path full-size packets take.
 diag_net_path(){
     local _b _m _o _dev _wm _v _f
@@ -6705,6 +7140,7 @@ do_diag(){
     echo "ip rule:"; ip rule show 2>/dev/null | sed 's/^/  /'
     echo "ip route table $RT_TABLE:"; ip route show table "$RT_TABLE" 2>/dev/null | sed 's/^/  /'
     diag_marks
+    diag_webrtc
     # Copy counters scoped to OUR rules. The old bare `grep -c TCPMSS` also counted FOREIGN
     # clamps (field RT-BE92U: xrayui_custom's PPTP MSS rule kept the counter at 1 with both
     # tunnels down), and the server role's rules matched the client substrings — its
@@ -8728,11 +9164,19 @@ EOF
     # looks like while the page says "connected" (field 2026-11, RT-AC86U: "connected, nothing
     # opens"). The page renders a yellow banner with the hosts; "probe"/"tcp" show nothing.
     # The hosts are read only in that state — this function also runs from the minute cron.
-    local probe_state="" probe_hosts=""
+    local probe_state="" probe_hosts="" webrtc="" _rtcm="" _rtck="" _rtcx
     if [ "$running" = "true" ]; then
         { read -r probe_state < "$PROBE_STATE"; } 2>/dev/null
         case "$probe_state" in probe|tcp|handshake) ;; *) probe_state="" ;; esac
         [ "$probe_state" = handshake ] && probe_hosts=$(watchdog_hosts)
+        # WebRTC protection as really installed: vpn | block | partial (a part of the rules is
+        # missing, webrtc_gap), or why a switched-on option is not there: nomatch (iptables cannot
+        # recognise STUN) | error (see the journal).
+        { read -r _rtcm _rtck _rtcx < "$RTC_STATE"; } 2>/dev/null
+        case "$_rtck" in
+            u32|string) webrtc="$_rtcm"; case "$_rtcx" in *' no-'*) webrtc=partial ;; esac ;;
+            nomatch|error) webrtc="$_rtck" ;;
+        esac
     fi
     # A FOREIGN match-all dnsmasq directive (hand-written in the user's own custom config) that
     # dumps EVERY domain into one of our geo sets — dnsmasq treats the empty //-segment left by a
@@ -8834,7 +9278,7 @@ EOF
     # stray tag opener hides in.
     rm -f "${STATUS_FILE}.tmp" "${STATUS_FILE}".[0-9]* 2>/dev/null
     sed 's/</\\u003c/g' > "${STATUS_FILE}.$$" << STATUSEOF
-{"running":${running},"starting":${starting},"stopping":${stopping},"version":"${AWG_VERSION}","lang":"${pref_lang}","public_key":"${pub_key}","listen_port":"${listen_port}","interface_addr":"${iface_addr}","peers":${peers_json},"no_handshake":${no_handshake},"conf_pending":${conf_pending},"awg3":${awg3_cap},"awg31":${awg31_cap},"conn_start":${conn_start},"conn_uptime":${conn_uptime},"conn_history":${conn_hist},"profile":{"active":${pf_active},"user":${pf_user},"auto":${pf_auto},"name":"${pf_name}","failover":${pf_failover},"list":[${pf_list}]},"switch_req":${switch_req},"default_policy":"${default_policy}","dpi_tool":"${dpi_tool}","killswitch":${killswitch},"agh":${agh},"coexist_warn":${coexist_warn},"xray_capture":${xray_capture},"xray_ctl":${xray_ctl},"fwvpn_state":"${fwvpn_state}","fwvpn_detail":"${fwvpn_detail}","ctf_block":${ctf_block},"mem_squeeze":"${mem_squeeze}","mem_detail":"${mem_detail}","kernel_unsup":${kernel_unsup},"dnsgeo_warn":"${dnsgeo_warn}","probe_state":"${probe_state}","probe_hosts":"${probe_hosts}","geo_matchall_warn":"${geo_matchall_warn}","clients":"${clients_data}","active_rules":${active_rules},"ipset_count":${ipset_count},"geo_domains":${geo_domains},"geo_stats":{${geo_stats}},"geo_downloaded":${geo_downloaded},"geo_busy":${geo_busy},"analyze_active":${analyze_active},"log":"${log_text}"}
+{"running":${running},"starting":${starting},"stopping":${stopping},"version":"${AWG_VERSION}","lang":"${pref_lang}","public_key":"${pub_key}","listen_port":"${listen_port}","interface_addr":"${iface_addr}","peers":${peers_json},"no_handshake":${no_handshake},"conf_pending":${conf_pending},"awg3":${awg3_cap},"awg31":${awg31_cap},"conn_start":${conn_start},"conn_uptime":${conn_uptime},"conn_history":${conn_hist},"profile":{"active":${pf_active},"user":${pf_user},"auto":${pf_auto},"name":"${pf_name}","failover":${pf_failover},"list":[${pf_list}]},"switch_req":${switch_req},"default_policy":"${default_policy}","dpi_tool":"${dpi_tool}","killswitch":${killswitch},"agh":${agh},"coexist_warn":${coexist_warn},"xray_capture":${xray_capture},"xray_ctl":${xray_ctl},"fwvpn_state":"${fwvpn_state}","fwvpn_detail":"${fwvpn_detail}","ctf_block":${ctf_block},"mem_squeeze":"${mem_squeeze}","mem_detail":"${mem_detail}","kernel_unsup":${kernel_unsup},"dnsgeo_warn":"${dnsgeo_warn}","probe_state":"${probe_state}","probe_hosts":"${probe_hosts}","webrtc":"${webrtc}","geo_matchall_warn":"${geo_matchall_warn}","clients":"${clients_data}","active_rules":${active_rules},"ipset_count":${ipset_count},"geo_domains":${geo_domains},"geo_stats":{${geo_stats}},"geo_downloaded":${geo_downloaded},"geo_busy":${geo_busy},"analyze_active":${analyze_active},"log":"${log_text}"}
 STATUSEOF
     mv "${STATUS_FILE}.$$" "$STATUS_FILE" 2>/dev/null
 }
@@ -8941,12 +9385,14 @@ ANEOF
     mv "${ANALYZE_FILE}.$$" "$ANALYZE_FILE" 2>/dev/null
 }
 
-# Emit "proto dst dport" for each of the device's flows, read from the kernel conntrack table in
+# Emit "proto dst dport nat" for each of the device's flows, read from the kernel conntrack table in
 # /proc — the `conntrack` CLI is NOT installed on stock Asuswrt-Merlin, so we parse the proc file
 # directly (nf_conntrack, with the older ip_conntrack as a fallback). proto is the L4 name token
 # (tcp/udp/…), and dst/dport are the ORIGINAL tuple (the FIRST dst=/dport= on the line = the real
-# destination before NAT). The line carries two src= (orig + reply); grepping the device's src
-# with a trailing space matches the original tuple and won't prefix-match a longer IP.
+# destination before NAT; "-" for a protocol without ports). nat is the reply tuple's destination
+# (the SECOND dst=): the address the flow left the router with. The line carries two src= (orig +
+# reply); grepping the device's src with a trailing space matches the original tuple and won't
+# prefix-match a longer IP.
 analyze_flows(){
     local ip="$1" src=""
     [ -r /proc/net/nf_conntrack ] && src=/proc/net/nf_conntrack
@@ -8954,14 +9400,14 @@ analyze_flows(){
     [ -z "$src" ] && return 0
     grep "src=$ip " "$src" 2>/dev/null | awk '
         {
-            proto=""; d=""; dp="";
+            proto=""; d=""; dp=""; nat="";
             for(i=1;i<=NF;i++){
                 if(proto==""&&($i=="tcp"||$i=="udp"||$i=="icmp"||$i=="icmpv6"||$i=="udplite"||$i=="sctp"||$i=="dccp")) proto=$i;
-                if(d==""&&$i ~ /^dst=/)    d=substr($i,5);
+                if($i ~ /^dst=/){ if(d=="") d=substr($i,5); else if(nat=="") nat=substr($i,5) }
                 if(dp==""&&$i ~ /^dport=/)  dp=substr($i,7);
             }
             if(proto=="") proto="ip";
-            if(d!="") print proto" "d" "dp;
+            if(d!="") print proto" "d" "(dp==""?"-":dp)" "nat;
         }'
 }
 
@@ -8997,8 +9443,8 @@ analyze_dns_queries(){
 # ring buffer, publish. Self-tears-down on timeout (the no-stop path).
 analyze_loop(){
     local ip="$1" policy="$2" started="$3"
-    local router_ip lan_pre deadline now sz
-    router_ip=$(get_router_ip)
+    local router_ip lan_pre deadline now sz tun_ip
+    router_ip=$(get_router_ip); tun_ip=$(tun_ip4)
     lan_pre=$(printf '%s' "$router_ip" | sed 's/\.[0-9]*$/./')
     deadline=$((started + ANALYZE_MAX_SECONDS))
     while [ -f "$ANALYZE_FLAG" ]; do
@@ -9037,7 +9483,8 @@ analyze_loop(){
             echo "$dkey" >> "$ANALYZE_SEEN"
             echo "{\"t\":\"$(date '+%H:%M:%S')\",\"name\":\"$dom\",\"ip\":\"$firstip\",\"proto\":\"dns\",\"port\":\"\",\"verdict\":\"$verdict\"}" >> "$ANALYZE_ENTRIES"
         done
-        analyze_flows "$ip" | while read -r proto dst dport; do
+        analyze_flows "$ip" | while read -r proto dst dport nat; do
+            case "$dport" in -) dport="" ;; esac      # (no "[" here: a fork per flow every 2 s)
             # Skip LAN-local / router / loopback / multicast / broadcast destinations.
             case "$dst" in "$router_ip"|127.*|224.*|225.*|226.*|227.*|228.*|229.*|23[0-9].*|255.*|0.*) continue ;; esac
             [ -n "$lan_pre" ] && case "$dst" in "$lan_pre"*) continue ;; esac
@@ -9047,6 +9494,8 @@ analyze_loop(){
             name=$(awk -F'\t' -v ip="$dst" '$1==ip{print $2; exit}' "$ANALYZE_MAP" 2>/dev/null)
             [ -z "$name" ] && name="$dst"
             verdict=$(analyze_verdict "$policy" "$dst")
+            # On no list, yet it left with the tunnel's address: the WebRTC protection took it.
+            [ "$verdict" = direct ] && [ -n "$tun_ip" ] && [ "$nat" = "$tun_ip" ] && verdict="vpn"
             echo "{\"t\":\"$(date '+%H:%M:%S')\",\"name\":\"$name\",\"ip\":\"$dst\",\"proto\":\"$proto\",\"port\":\"$dport\",\"verdict\":\"$verdict\"}" >> "$ANALYZE_ENTRIES"
         done
         if [ -f "$ANALYZE_ENTRIES" ]; then
@@ -9835,16 +10284,21 @@ do_watchdog(){
     # present) or stopped since (a stale chain hooked ahead of nothing). Act only on the drift —
     # cheap and idempotent — so we don't flush/rebuild the chain on every tick. (If the marking
     # heal above already ran do_firewall_restart, setup_xray_priority ran with it and this is a
-    # no-op.)
-    if is_running; then
+    # no-op.) An operation begun since the look at the lock above builds these chains itself: two
+    # writers would leave rules twice, or take down what the other has just put up.
+    local _hp
+    _hp=$(cat "$LOCKDIR/pid" 2>/dev/null)
+    if is_running && ! { [ -n "$_hp" ] && kill -0 "$_hp" 2>/dev/null; }; then
         if xray_redirect_active; then
             iptables -t mangle -C PREROUTING -j "$AWG_PRIO_CHAIN" 2>/dev/null || {
                 log_msg "WATCHDOG: xray now capturing but AWG_PRIO absent — installing tunnel priority"
                 setup_xray_priority
+                webrtc_v6_follow_xray
             }
         elif iptables -t mangle -C PREROUTING -j "$AWG_PRIO_CHAIN" 2>/dev/null; then
             log_msg "WATCHDOG: xray no longer capturing — removing stale AWG_PRIO chain"
             cleanup_xray_priority
+            webrtc_v6_follow_xray
         fi
     fi
 }

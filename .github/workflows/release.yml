@@ -118,6 +118,18 @@ jobs:
           sh -n addon/amneziawg.sh
           sh .github/scripts/test-diag.sh
           sh tests/tunnel-path.sh
+          sh tests/webrtc.sh
+
+      - name: Check the router scripts with the routers' own shell (BusyBox 1.25.1)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" busybox:1.25 sh -c '
+            # build-ipk.sh carries three more in here-documents: the package hooks and S99amneziawg
+            for h in POSTEOF PRERMEOF INITEOF; do
+              sed -n "/<< .$h/,/^$h/p" /src/build-ipk.sh | sed "1d;\$d" > "/tmp/$h.sh"
+              [ -s "/tmp/$h.sh" ] || { echo "not found in build-ipk.sh: $h"; exit 1; }
+            done
+            for f in /src/addon/*.sh /src/*.sh /tmp/*.sh; do sh -n "$f" || { echo "does not parse: $f"; exit 1; }; done
+            mkdir /w && cp -r /src/addon /src/tests /src/build-ipk.sh /w/ && cd /w && sh tests/webrtc.sh'
 
       - name: Set up QEMU (ARM emulation for the static-musl awg build)
         uses: docker/setup-qemu-action@v3

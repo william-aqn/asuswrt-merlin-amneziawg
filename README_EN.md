@@ -81,6 +81,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full changelog (in Russian).
 - **DNS interception** -- forces DNS through dnsmasq, blocks DoH/DoT for reliable geo routing
 - **DNS via tunnel** -- optionally the whole LAN resolves through the config's DNS servers inside the tunnel (provider-internal resolvers like `100.64.0.1` work too); ISP DNS poisoning is out of the picture, and the firmware DNS returns automatically when the tunnel goes down
 - **Kill switch** -- optional fail-closed mode: if the tunnel dies unexpectedly (daemon crash), traffic of VPN-policied devices is blocked instead of leaking to the WAN in the clear
+- **WebRTC leak protection** -- optional, for devices with a geo policy: the WebRTC connections that tell a site your provider's address go through the tunnel or are blocked (since 1.5.31, details and limits in the [FAQ](#faq))
 - **Compatibility mode** -- peaceful coexistence with co-resident DPI tools (zapret/zapret2, xray/XRAYUI, b4): auto-detection, operation without the `:53` intercept, a dedicated routing table that never collides with theirs
 - **Priority over Xray** -- while XRAYUI runs in "redirect all traffic" mode, devices with a **VPN: all traffic** policy or an include-mode geo policy automatically get priority into the tunnel **ahead of Xray** (an `AWG_PRIO` chain at the top of PREROUTING, since 1.3.12); the rest of the LAN — and an exclude-mode "Direct by lists" geo policy — keeps using Xray, and Xray's own rules are left untouched
 - **Self-healing** -- a post-start health check (ping/TCP/handshake through the tunnel) with auto-rollback of a dead tunnel, a 5-minute watchdog (revives a fallen tunnel, repairs rules after firewall restarts), and a deadman guard against losing the LAN
@@ -472,6 +473,32 @@ A: Press «Diagnostics». Since 1.5.30 the report tests the tunnel live (the `li
 - nothing comes back through the tunnel -- the router's setup is not the cause; look at the server or the provider (and try the same config in the provider's own client);
 - small requests pass, full-size packets do not -- lower the profile MTU (1280, for example) and restart the tunnel;
 - everything passes from the router -- the cause is on the device's side: its policy, its own DoH/DoT past the router, IPv6, a DPI-bypass tool or a firewall on the device itself. The per-device counters of marked packets are in the same report, in the routing section.
+
+**Q: The site opens through the VPN, yet the service still sees my provider's address. Is that WebRTC?**
+
+A: Possibly. With a geo policy only the listed addresses go through the VPN. On a page's request the browser asks a STUN server which address it is seen from (this is part of WebRTC, the technology for calls). The STUN server is not on the lists, so the question goes directly, and the page learns your provider's address. Since 1.5.31 the **"WebRTC leak protection"** setting in the "Routing policy" section closes this (off by default):
+
+| Value | What the site learns from a STUN server | Calls |
+|-------|------------------------------------------|-------|
+| **WebRTC through the VPN** | the VPN server's address | work, but through the VPN: higher delay |
+| **Block WebRTC** | nothing | in the browser they stop working or go on over TCP past the VPN (Google Meet, Teams, Webex), in messengers they partly stop working |
+
+Press "Apply" and reload the service's page. Good to know:
+
+- The protection covers devices with a geo policy. With "VPN: all traffic" there is no such leak if IPv6 is off on the router: all of the device's IPv4 goes through the tunnel.
+- With "WebRTC through the VPN", sites you open directly see the VPN address too. If that makes them notice the VPN, choose blocking.
+- With a policy in the "Lists go direct, everything else via VPN" mode WebRTC takes the tunnel anyway. Only STUN servers that are on its lists (a country list may hold some) are asked directly. Blocking covers those too. Mind this in the advice below: with such a policy it is the other way round, its lists go directly and its pointwise exclusions go through the VPN.
+- The policy's pointwise exclusions, connections inside your network, Tailscale and Syncthing are left alone.
+- Other programs and devices that need your real address for direct connections (Moonlight, an IP phone, a game console, a call server of your own) may stop connecting directly. Add their STUN server (`stun.moonlight-stream.org` for Moonlight) to the pointwise exclusions or give the device the "Direct" policy. Any website can learn your address through an excluded server too, so do not exclude shared ones such as `stun.l.google.com`.
+- WebRTC over IPv6 is refused for the whole network, because IPv6 does not enter the tunnel. Browsers fall back to IPv4.
+- Finish running calls before you switch the protection on, change its mode or the policies, or restart the VPN: a call may break off, and one that goes through the VPN may go on directly.
+- If a second VPN client on the router (the built-in WireGuard one, for example) has the same tunnel address as the addon and carries the rest of a geo device's traffic, choose blocking: with "WebRTC through the VPN", UDP connections through the second tunnel keep breaking. Two configurations of one provider (WARP, Proton) may have the same address.
+
+**The protection covers WebRTC only.** A site can also learn your provider's address from an ordinary request to any host that goes past the VPN. In that case add the service's domains to the geo policy ("Traffic analysis" in the device rules shows them) or give the device "VPN: all traffic" -- with IPv6 off on the router that is the only complete protection. Not covered either: WebRTC over TCP on any port except 3478 and 5349 (usually 443 and 80), and the IPv6 address a browser tells a page by itself once you have allowed that page the microphone or the camera (Chrome on Android even without that).
+
+**How to tell whether WebRTC is the cause.** Open the service in Firefox with WebRTC switched off: `about:config` → `media.peerconnection.enabled` → `false`. If the service works now, WebRTC was the cause and the setting will help. If not, the service learns the address some other way.
+
+**How to check the protection.** Add the test site, for example [browserleaks.com](https://browserleaks.com/webrtc), to the geo policy, so that it opens through the VPN, and press "Apply". The WebRTC address must then equal the page's ordinary address, i.e. the VPN's, or be absent with blocking. If you open the test directly, your provider's address is the ordinary one, and the site may call the difference a leak although the protection works. ipleak.net does not suit this check: its STUN server is the same domain, so once the site is in the geo policy it goes through the VPN without the protection as well. Most tests, browserleaks.com included, ask Google's STUN server. If `google` is on your lists, that server goes through the VPN without the protection as well: check in the "Block WebRTC" mode then, there must be no WebRTC address. If it is not, a test without the protection may show no address at all, because from Russia that server is often unreachable directly. A leak is still possible: a service may have a STUN server of its own.
 
 ## Authors
 
