@@ -79,10 +79,13 @@ if [ -z "$VERSION" ]; then
     VERSION=$(curl -sfL --connect-timeout 8 --max-time 15 "https://data.jsdelivr.com/v1/packages/gh/${REPO}/resolved" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
 fi
 
-# 3) jsDelivr CDN (the host this installer was fetched from) — read PKG_VERSION from
-#    build-ipk.sh at the latest tag as a last resort.
+# 3) jsDelivr CDN as a last resort: another host than the data API, it may answer when that one
+#    does not. Read AWG_VERSION off the addon script at the latest tag, as the in-app updater does
+#    (awg_resolve_version): only there is the version a literal, build-ipk.sh derives its own from
+#    it. It stands in the first lines; sed quits there, which spares the rest of a large file (the
+#    CDN sends all of it, also when asked for a range).
 if [ -z "$VERSION" ]; then
-    VERSION=$(curl -sfL --connect-timeout 8 --max-time 15 "https://cdn.jsdelivr.net/gh/${REPO}@latest/build-ipk.sh" 2>/dev/null | sed -n 's/^PKG_VERSION="\([0-9][0-9.]*\).*/\1/p' | head -1)
+    VERSION=$(curl -sfL --connect-timeout 8 --max-time 15 "https://cdn.jsdelivr.net/gh/${REPO}@latest/addon/amneziawg.sh" 2>/dev/null | sed -n '/^AWG_VERSION="/{s/^AWG_VERSION="\([0-9][0-9.]*\)".*/\1/p;q;}')
 fi
 
 # Validate version string
