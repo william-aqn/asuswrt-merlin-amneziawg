@@ -5082,6 +5082,24 @@ limiter_sync(){
     esac
 }
 
+# iptables on our marking chain, where every rule counts. rc 4 = the xtables lock is taken: Entware's program takes
+# it for each call and does not wait, and the reload job of the Apply before may be putting up its thirty rules of the
+# DNS interception this very moment. Up to 1.5.34 nobody looked at the answer. The rule was missing from then on, the
+# device went the wrong way, and neither the next Apply nor the watchdog noticed: the jump and the fingerprint of the
+# chain said that all was well. So such a call is repeated, for 2 s at most. After the first one that has not got in
+# even so, the others are not waited for either, and the build is marked as short of a rule (AWG_CHAIN_SHORT): the
+# watchdog then has it done once more. Any other refusal is final (an address iptables cannot read, say).
+chain_ipt(){
+    local _n=0 _rc
+    while :; do
+        iptables -t mangle "$@"; _rc=$?
+        [ $_rc -eq 4 ] || return $_rc
+        _n=$((_n + 1))
+        if [ $_n -ge 20 ] || [ -n "$AWG_CHAIN_SHORT" ]; then AWG_CHAIN_SHORT=1; return 4; fi
+        usleep 100000 2>/dev/null || sleep 1
+    done
+}
+
 # Append a geo policy's mangle marking rules to AWG_CHAIN, honoring its mode (include/exclude)
 # and exclusion set. $1 = geo policy id; $2.. = the iptables match tokens that scope the rule to
 # one device (e.g. "-m mac --mac-source AA:BB" or "-s 1.2.3.4"), or NOTHING for the default
@@ -5106,18 +5124,18 @@ emit_geo_rules(){
     if [ "$mode" = direct ]; then
         # exclude: EXC -> VPN; INC -> direct (terminal RETURN); rest -> VPN (the trailing MARK
         # fully decides the device, so no extra terminal RETURN is needed).
-        [ "$have_exc" = 1 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j MARK --set-mark "$FWMARK"
+        [ "$have_exc" = 1 ] && chain_ipt -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j MARK --set-mark "$FWMARK"
         [ "$AWG_RTC_MODE" = block ] && webrtc_jump "$AWG_CHAIN" "$@"
-        iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j RETURN
-        iptables -t mangle -A "$AWG_CHAIN" "$@" -j MARK --set-mark "$FWMARK"
+        chain_ipt -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j RETURN
+        chain_ipt -A "$AWG_CHAIN" "$@" -j MARK --set-mark "$FWMARK"
     else
         # include: EXC -> direct; INC -> VPN; then (per-device only) RETURN so the rest stays
         # direct instead of inheriting the default policy.
-        [ "$have_exc" = 1 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j RETURN
+        [ "$have_exc" = 1 ] && chain_ipt -A "$AWG_CHAIN" "$@" -m set --match-set "$excset" dst -j RETURN
         [ "$AWG_RTC_MODE" = block ] && webrtc_jump "$AWG_CHAIN" "$@"
-        iptables -t mangle -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j MARK --set-mark "$FWMARK"
+        chain_ipt -A "$AWG_CHAIN" "$@" -m set --match-set "$incset" dst -j MARK --set-mark "$FWMARK"
         [ "$AWG_RTC_MODE" = vpn ] && webrtc_jump "$AWG_CHAIN" "$@"
-        [ "$#" -gt 0 ] && iptables -t mangle -A "$AWG_CHAIN" "$@" -j RETURN
+        [ "$#" -gt 0 ] && chain_ipt -A "$AWG_CHAIN" "$@" -j RETURN
     fi
     return 0
 }
@@ -6208,6 +6226,7 @@ setup_firewall(){
     fi
     if [ "$_chain_dirty" = 1 ]; then
     rm -f "$CHAIN_SIG_FILE"   # stale the moment we start touching the chain
+    AWG_CHAIN_SHORT=""
 
     # --- Hook the chain into PREROUTING: before its first rule, and at no other place. A restart of the
     #     firewall or of QoS empties PREROUTING together with our chains (or spares both), so a jump that
@@ -6215,7 +6234,7 @@ setup_firewall(){
     #     and the next Apply go by it. Up to 1.5.33 the jump came last, and a restart in the middle of a
     #     start or an Apply left a chain without its first rules, or an empty one, that all of them took
     #     for intact. (ipt_add_once: a lock-blip on the -C guard must not stack a duplicate jump.) ---
-    iptables -t mangle -N "$AWG_CHAIN" 2>/dev/null
+    chain_ipt -N "$AWG_CHAIN" 2>/dev/null
     ipt_add_once mangle -A PREROUTING -j "$AWG_CHAIN"
 
     # The chain the Geo rules below jump to when the WebRTC protection is on. Before the flush:
@@ -6223,18 +6242,18 @@ setup_firewall(){
     webrtc_chain_build "$default_policy"
 
     # --- Fill the custom chain in the mangle table ---
-    iptables -t mangle -N "$AWG_CHAIN" 2>/dev/null || iptables -t mangle -F "$AWG_CHAIN"
+    chain_ipt -N "$AWG_CHAIN" 2>/dev/null || chain_ipt -F "$AWG_CHAIN"
 
     # --- Exclusion rules (evaluated first) ---
-    iptables -t mangle -A "$AWG_CHAIN" -m addrtype --dst-type LOCAL -j RETURN
-    [ -n "$lan_net" ] && iptables -t mangle -A "$AWG_CHAIN" -d "$lan_net" -j RETURN
+    chain_ipt -A "$AWG_CHAIN" -m addrtype --dst-type LOCAL -j RETURN
+    [ -n "$lan_net" ] && chain_ipt -A "$AWG_CHAIN" -d "$lan_net" -j RETURN
     # AWG-server peer subnet: LAN->peer and peer->peer traffic must never be pulled into the
     # client tunnel by a device/default policy — RETURN it like the LAN net. Emitted whenever
     # a subnet is configured (cheap, and the rule is correct even while the server is down).
-    [ -n "$srv_net" ] && iptables -t mangle -A "$AWG_CHAIN" -d "$srv_net" -j RETURN 2>/dev/null
-    iptables -t mangle -A "$AWG_CHAIN" -p udp -m multiport --dports 67,68,123 -j RETURN
-    iptables -t mangle -A "$AWG_CHAIN" -d 224.0.0.0/4 -j RETURN
-    [ -n "$endpoint" ] && iptables -t mangle -A "$AWG_CHAIN" -d "$endpoint" -j RETURN
+    [ -n "$srv_net" ] && chain_ipt -A "$AWG_CHAIN" -d "$srv_net" -j RETURN 2>/dev/null
+    chain_ipt -A "$AWG_CHAIN" -p udp -m multiport --dports 67,68,123 -j RETURN
+    chain_ipt -A "$AWG_CHAIN" -d 224.0.0.0/4 -j RETURN
+    [ -n "$endpoint" ] && chain_ipt -A "$AWG_CHAIN" -d "$endpoint" -j RETURN
 
     # --- Per-device rules (two passes for correct ordering) ---
     if [ -f "$CLIENTS_FILE" ] && [ -s "$CLIENTS_FILE" ]; then
@@ -6249,11 +6268,11 @@ setup_firewall(){
 
             if [ "$default_policy" != "direct" ]; then
                 if [ -n "$mac" ]; then
-                    iptables -t mangle -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j RETURN
+                    chain_ipt -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j RETURN
                 else
                     # The ip rule would do for the routing. The RETURN is for the firmware's speed limits: the
                     # default policy's mark would wipe out the one that holds the device's speed class.
-                    iptables -t mangle -A "$AWG_CHAIN" -s "$dev_id" -j RETURN
+                    chain_ipt -A "$AWG_CHAIN" -s "$dev_id" -j RETURN
                     ip_rule_replace from "$dev_id" lookup main prio 97
                 fi
                 log_msg "Route: $dev_id ($name) -> Direct (excluded)"
@@ -6272,7 +6291,7 @@ setup_firewall(){
             case "$policy" in
                 vpn_all)
                     if [ -n "$mac" ]; then
-                        iptables -t mangle -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j MARK --set-mark "$FWMARK"
+                        chain_ipt -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j MARK --set-mark "$FWMARK"
                     else
                         ip_rule_replace from "$dev_id" lookup $RT_TABLE prio 99
                     fi
@@ -6303,7 +6322,7 @@ setup_firewall(){
     # --- Default policy (last rules in chain) ---
     case "$default_policy" in
         vpn_all)
-            iptables -t mangle -A "$AWG_CHAIN" -j MARK --set-mark "$FWMARK"
+            chain_ipt -A "$AWG_CHAIN" -j MARK --set-mark "$FWMARK"
             log_msg "Default: all -> VPN"
             ;;
         vpn_geo|vpn_geo_*)
@@ -6331,8 +6350,11 @@ setup_firewall(){
 
     # Chain now matches the fingerprint computed above — record it so the next unchanged
     # Apply skips this whole block (and its marking gap) entirely. (Not when a WebRTC rule did
-    # not get in for a passing reason: the next Apply is the retry.)
-    [ "$AWG_RTC_RETRY" = 1 ] || printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"
+    # not get in for a passing reason: the next Apply is the retry.) "short" = a marking rule is missing.
+    if [ -n "$AWG_CHAIN_SHORT" ]; then
+        echo short > "$CHAIN_SIG_FILE"
+        log_msg "WARNING: iptables was busy for too long, not every marking rule is in place and some devices may go the wrong way. Press Apply once more, or wait: the watchdog repeats it within 5 minutes"
+    elif [ "$AWG_RTC_RETRY" != 1 ]; then printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"; fi
     fi   # end of the _chain_dirty rebuild block (hot apply)
 
     # --- Devices with a speed limit in the firmware are taken out of PREROUTING before the jump at its end ---
@@ -10994,6 +11016,8 @@ awg_marks_state(){
         return 2
     fi
     if [ $_rc -eq 1 ]; then AWG_MARKS_MISSING="mangle PREROUTING hook"; return 1; fi
+    # The one gap the jump cannot show: the build itself has left a rule out, and says so (chain_ipt).
+    if [ "$(cat "$CHAIN_SIG_FILE" 2>/dev/null)" = short ]; then AWG_MARKS_MISSING="a rule of chain $AWG_CHAIN"; return 1; fi
     ip route show table $RT_TABLE 2>/dev/null | grep -q "0.0.0.0/1"
     _rc=$?
     if [ $_rc -ge 2 ]; then AWG_MARKS_ERR="route probe rc=$_rc"; return 2; fi

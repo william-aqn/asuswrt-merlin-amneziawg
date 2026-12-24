@@ -4,7 +4,7 @@
 # heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real dnsmasq, ipset, iptables and
 # tc, and real questions and packets from devices of all policies.
 #
-# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
+# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [lock_taken] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
 #   V=1 ...                        print every check, and the addon's journal at the end
 #   TEST_SOURCE=addon/x.sh ...     another copy of the backend, a path inside the repository
 # Each scenario gets a privileged container of its own without any network: the addon writes to /opt,
@@ -26,7 +26,7 @@ if [ -z "${AWG_LAB_IN:-}" ]; then
 FROM alpine:3
 RUN apk add --no-cache dnsmasq ipset iptables iptables-legacy iproute2 conntrack-tools bind-tools busybox-extras python3 openssl
 EOF
-    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
+    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway lock_taken limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
     OUT=$(mktemp -d) || exit 3; trap 'rm -rf "$OUT"' EXIT
     for s in "$@"; do
         ( MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -e AWG_LAB_IN="$s" -e V="${V:-}" \
@@ -639,6 +639,36 @@ X
     with_script 'the script waits for the operation, and puts up anew what that one has lost' '-A AWG -s 192.168.50.13' "$empty" '2 0'
     with_script 'hit before the chain: the operation puts it up whole, the script sees to the masquerading only' '-t mangle -N AWG' "$empty" '1 1'
     with_script 'the firmware spares the marks (3006): the script waits all the same, and sees to the masquerading' '-A AWG -s 192.168.50.13' true '1 1'
+}
+
+# Somebody else is at iptables in the very moment in which a marking rule of ours goes in. No program there waits for
+# the lock: the call ends with 4. $WHO = which calls find it taken, each of them once; $LONG = for how many seconds.
+lock_taken(){
+    cp "$(readlink -f "$(which python3)")" /tmp/bin/amneziawg-go; /tmp/bin/amneziawg-go -c 'import time; time.sleep(600)' &
+    ipt=$(which iptables); all(){ iptables -t mangle -S AWG | grep '^-A'; }; anew(){ : > /www/user/awg_log.htm; echo > /tmp/.awg_chain_sig; }
+    cat > /tmp/bin/iptables <<X
+#!/bin/sh
+. /tmp/who
+case "\$*" in \$WHO) k=/tmp/held/\$LONG.\$(echo "\$*" | md5sum | cut -c1-9); mkdir -p /tmp/held; mkdir \$k 2>/dev/null && { flock /run/xtables.lock sleep \$LONG >/dev/null 2>&1 & usleep 60000; } ;; esac
+exec $ipt "\$@"
+X
+    echo 'WHO=nobody' > /tmp/who; chmod +x /tmp/bin/iptables
+    settings <<X
+awg_default_policy vpn_geo
+awg_clients 192.168.50.10,laptop,vpn_geo,;192.168.50.11,tv,direct,;192.168.50.12,ps,vpn_all,AA:BB:CC:DD:EE:0C;192.168.50.13,phone,vpn_geo,
+awg_geo_custom_ips 9.0.0.0/8
+awg_watchdog_hosts 192.0.2.10
+X
+    apply; all > /tmp/whole; n=$(wc -l < /tmp/whole)
+    is 'undisturbed' "$([ $n -ge 10 ] && echo many) $(go D tcp 9.0.0.9) $(go D tcp 5.0.0.9)" 'many vpn isp'
+    anew; echo "WHO='*-A AWG *'; LONG=0.3" > /tmp/who; apply
+    is 'the lock is taken for a moment when each of them goes in: none is lost' "$(ls /tmp/held | wc -l) $(all | cmp - /tmp/whole && echo whole)" "$n whole"
+    phone="WHO='*-A AWG -s 192.168.50.13*MARK*'"
+    anew; echo "$phone; LONG=4" > /tmp/who; apply
+    is 'for longer than anybody waits: the phone goes past the VPN, and that is said' "$(go D tcp 9.0.0.9) $(journal | grep -c 'WARNING: iptables was busy for too long')" 'isp 1'
+    apply; is '…the next Apply does not take that for whole' "$(all | cmp - /tmp/whole && echo whole) $(go D tcp 9.0.0.9)" 'whole vpn'
+    anew; echo "$phone; LONG=4.1" > /tmp/who; apply; sleep 2; : > /www/user/awg_log.htm; router do_watchdog >/dev/null 2>&1; settle
+    is '…nor does the watchdog' "$(all | cmp - /tmp/whole && echo whole) $(journal | grep -c 'WATCHDOG: routing/marking incomplete (a rule of chain AWG')" 'whole 1'
 }
 
 . /src/tests/lab/limiter.sh

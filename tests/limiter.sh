@@ -397,7 +397,7 @@ between heal_base_rules 'blk_fw_heal "$_ctx"' 'if [ -n "$AWG_BASE_MISSING" ]'
 echo 'PASS: every Apply, every firewall-start and every round of the watchdog looks at the limiter'
 
 # 6. «Напрямую» по адресу под общей политикой: метка туннеля не должна стереть класс скорости -----------
-{ echo 'one(){'; extract setup_firewall | sed -n '/# Pass 1:/,/# Pass 2:/p'; echo '}'; } > "$TEST_TMP/lib.sh"
+{ extract chain_ipt; echo 'one(){'; extract setup_firewall | sed -n '/# Pass 1:/,/# Pass 2:/p'; echo '}'; } > "$TEST_TMP/lib.sh"
 cat > "$TEST_TMP/case.sh" <<'EOF'
 . "$TEST_TMP/mock.sh"; . "$TEST_TMP/lib.sh"
 CLIENTS_FILE="$TEST_TMP/clients"; printf '%s\n' '192.168.50.11,tv,direct,' '192.168.50.12,ps,vpn_all,' '192.168.50.13,phone,direct,AA:BB:CC:DD:EE:FF' > "$CLIENTS_FILE"

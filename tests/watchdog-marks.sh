@@ -24,7 +24,7 @@ lib(){ : > "$TEST_TMP/lib.sh"; for _f in "$@"; do extract "$_f" >> "$TEST_TMP/li
 run_case(){ $TEST_SHELL "$TEST_TMP/case.sh" > "$TEST_TMP/result" 2> "$TEST_TMP/errors" || { cat "$TEST_TMP/result" "$TEST_TMP/errors" >&2; fail "case exited ($1)"; }; assert_eq "$(cat "$TEST_TMP/errors")" '' "$1: nothing on stderr"; }
 
 cat > "$TEST_TMP/mock.sh" <<'EOF'
-AWG_CHAIN=AWG; AWG_PRIO_CHAIN=AWG_PRIO; RT_TABLE=300; IFACE=awg0; LOCKDIR="$TEST_TMP/lock"; W="$TEST_TMP"
+AWG_CHAIN=AWG; AWG_PRIO_CHAIN=AWG_PRIO; RT_TABLE=300; IFACE=awg0; LOCKDIR="$TEST_TMP/lock"; W="$TEST_TMP"; CHAIN_SIG_FILE="$W/sig"
 # What the kernel holds: the files chain, jump and route. "odd" = the chain has a rule iptables cannot print.
 # "answers" = how the next calls end, one a line: 4 = the lock is taken, 139 = the program dies, - = as usual.
 iptables(){
@@ -50,7 +50,7 @@ del(){ for _i in "$@"; do rm -f "$W/$_i"; done; }
 answers(){ printf '%s\n' "$@" > "$W/answers"; }
 lock(){ mkdir -p "$LOCKDIR"; echo "${1:-$PPID}" > "$LOCKDIR/pid"; }              # somebody else, who is alive
 unlock(){ rm -rf "$LOCKDIR"; }
-fresh(){ del answers odd wd_state; unlock; put chain jump route; UP=1; DEAD=""; echo started > "$W/gen"; AWG_BIN=true; AT_PROBE=""; AT_WARM=""; AT_SLEEP=""; SLEPT=""; }
+fresh(){ del answers odd wd_state sig; unlock; put chain jump route; UP=1; DEAD=""; echo started > "$W/gen"; AWG_BIN=true; AT_PROBE=""; AT_WARM=""; AT_SLEEP=""; SLEPT=""; }
 log_msg(){ echo "LOG: $*"; }
 # Time passes only here, and something may happen meanwhile.
 sleep(){ SLEPT="$SLEPT $1"; _c=$AT_SLEEP; AT_SLEEP=""; eval "$_c"; return 0; }
@@ -65,6 +65,8 @@ fresh;                      p 'all there'
 del jump;                   p 'the chain is empty and nobody jumps to it (iptables -F)'
 del chain jump;             p 'the chain itself is gone (a table loaded anew, or -X)'
 del route;                  p 'the route is gone'
+echo short > "$W/sig";      p 'the build itself has noted that a rule is missing'
+printf abc > "$W/sig";      p 'an ordinary fingerprint'
 answers 4 4;                p 'the lock is taken'
 answers 4 4; del chain jump; p 'the lock is taken and the chain is gone: not known yet'
 answers 4 -;                p 'the lock was taken, the chain is there'
@@ -79,6 +81,8 @@ assert_eq "$(cat "$TEST_TMP/result")" "all there: 0 [] []
 the chain is empty and nobody jumps to it (iptables -F): 1 [mangle PREROUTING hook] []
 the chain itself is gone (a table loaded anew, or -X): 1 [mangle chain AWG] []
 the route is gone: 1 [policy route in table 300] []
+the build itself has noted that a rule is missing: 1 [a rule of chain AWG] []
+an ordinary fingerprint: 0 [] []
 the lock is taken: 2 [] [$L]
 the lock is taken and the chain is gone: not known yet: 2 [] [$L]
 the lock was taken, the chain is there: 2 [] [$L]
@@ -301,8 +305,9 @@ echo 'PASS: the base rules stand down for a live operation of somebody else only
 # Она чистит её целиком, поэтому переход из PREROUTING, который ещё на месте, доказывает: с тех пор правил никто
 # не трогал. По нему судят и сторож, и firewall-start. Верно это, только если он ставится раньше правил и больше
 # нигде. Сборка цепочек вырезана из setup_firewall; перед каждым вызовом iptables по очереди таблицу очищают или
-# загружают заново.
-lib ipt_add_once
+# загружают заново. А ещё каждый из этих вызовов по очереди застаёт замок xtables занятым (код 4): на миг, тогда его
+# надо повторить, или надолго, тогда о пропущенном правиле надо сказать.
+lib ipt_add_once chain_ipt
 { echo 'build(){'; extract setup_firewall | sed -n '/^    if \[ "\$_chain_dirty" = 1 \]; then$/,/^    # --- Single fwmark rule/p'; echo '}'; } >> "$TEST_TMP/lib.sh"
 grep -q '^    # --- Single fwmark rule' "$TEST_TMP/lib.sh" || fail 'the build of the chain was not found in setup_firewall'
 cat > "$TEST_TMP/case.sh" <<'EOF'
@@ -310,17 +315,18 @@ cat > "$TEST_TMP/case.sh" <<'EOF'
 NL='
 '
 # (No device list: its rules go in like all the others, and reading it takes minutes in Git Bash.)
-CLIENTS_FILE="$W/none"; CHAIN_SIG_FILE="$W/sig"; FWMARK=0x100; lan_net=192.168.1.0/24; srv_net=10.9.0.0/24; endpoint=198.51.100.7
-log_msg(){ true; }; ip_rule_replace(){ true; }; limiter_sync(){ true; }; geo_policy_of_ref(){ echo 1; }; geo_mode(){ echo include; }; geo_ipset(){ echo awg_dst; }
-emit_geo_rules(){ shift; iptables -t mangle -A AWG "$@" -m set --match-set awg_dst dst -j MARK; iptables -t mangle -A AWG "$@" -j RETURN; }
-webrtc_chain_build(){ iptables -t mangle -N AWG_RTC || iptables -t mangle -F AWG_RTC; iptables -t mangle -A AWG_RTC -j first; iptables -t mangle -A AWG_RTC -j last; AWG_RTC_MODE=vpn; AWG_RTC_USED=1; AWG_RTC_RETRY=0; }
+CLIENTS_FILE="$W/none"; FWMARK=0x100; lan_net=192.168.1.0/24; srv_net=10.9.0.0/24; endpoint=198.51.100.7
+log_msg(){ true; }; usleep(){ true; }; ip_rule_replace(){ true; }; limiter_sync(){ true; }; geo_policy_of_ref(){ echo 1; }; geo_mode(){ echo include; }; geo_ipset(){ echo awg_dst; }
+emit_geo_rules(){ shift; chain_ipt -A AWG "$@" -m set --match-set awg_dst dst -j MARK; chain_ipt -A AWG "$@" -j RETURN; }
+webrtc_chain_build(){ chain_ipt -N AWG_RTC || chain_ipt -F AWG_RTC; chain_ipt -A AWG_RTC -j first; chain_ipt -A AWG_RTC -j last; AWG_RTC_MODE=vpn; AWG_RTC_USED=1; AWG_RTC_RETRY=0; }
 # The table is one variable, a line for each chain (":name") and each rule. $KIND comes before call number $HIT.
 has(){ case "$T" in *"$NL$1$NL"*) return 0 ;; esac; return 1; }
 without(){ _t=$T; T=$NL; IFS=$NL; for _l in $_t; do case "$_l" in $1) ;; *) T="$T$_l$NL" ;; esac; done; unset IFS; }
 emptied(){ without '[!:]*'; }
 loaded_anew(){ T="$NL:PREROUTING$NL"; }
+busy(){ return 4; }; busy_for_long(){ HIT=$((HIT + 1)); [ $HIT -gt $((FROM + 25)) ] || return 4; }
 iptables(){
-    N=$((N + 1)); [ $N != $HIT ] || $KIND
+    N=$((N + 1)); [ $N != $HIT ] || $KIND || return 4
     shift 2; _op=$1; _ch=$2; shift 2
     if [ "$_op" = -N ]; then if has ":$_ch"; then return 1; fi; T="$T:$_ch$NL"; return 0; fi
     has ":$_ch" || return 1
@@ -331,7 +337,7 @@ iptables(){
         *) echo "what is $_op?" ;;
     esac
 }
-once(){ T=$1; HIT=$2; KIND=$3; N=0; _chain_dirty=1; default_policy=vpn_geo; build; }
+once(){ T=$1; HIT=$2; FROM=$2; KIND=$3; N=0; _chain_dirty=1; _chain_sig=print; default_policy=vpn_geo; build; SIG=$(cat "$CHAIN_SIG_FILE"); }
 whole(){ IFS=$NL; for _l in $WHOLE; do has "$_l" || { unset IFS; return 1; }; done; unset IFS; }
 set -f
 once "$NL:PREROUTING$NL" 0; WHOLE=$T; has 'PREROUTING -j AWG' && has 'AWG_RTC -j last' && echo 'undisturbed: the jump and the rules'
@@ -347,11 +353,22 @@ for before in "$NL:PREROUTING$NL" "$WHOLE"; do
         done; h=$((h + 1))
     done
     [ $sound -gt 0 ] && [ $seen -gt $calls ] && echo 'hit before every call in turn: all the rules are there, or the jump is not'
+    told=0; h=1
+    while [ $h -le $calls ]; do
+        once "$before" $h busy; [ $N -gt $calls ] && whole && [ "$SIG" = print ] || echo "BAD: the lock was taken for a moment at call $h of $calls: $SIG"
+        once "$before" $h busy_for_long
+        if [ "$SIG" = short ] || ! has 'PREROUTING -j AWG'; then told=$((told + 1)); elif ! whole; then echo "BAD: the lock was taken for long at call $h of $calls, a rule is missing and nobody says so"; fi
+        h=$((h + 1))
+    done
+    [ $told -gt $((calls / 2)) ] && echo 'the lock is taken at every call in turn: no rule is lost, or it is said'
 done
 EOF
 run_case 'the firmware comes in between'
 assert_eq "$(cat "$TEST_TMP/result")" 'undisturbed: the jump and the rules
 hit before every call in turn: all the rules are there, or the jump is not
-hit before every call in turn: all the rules are there, or the jump is not' 'a table emptied while the chain is being built'
+the lock is taken at every call in turn: no rule is lost, or it is said
+hit before every call in turn: all the rules are there, or the jump is not
+the lock is taken at every call in turn: no rule is lost, or it is said' 'a table emptied while the chain is being built'
+for _f in setup_firewall emit_geo_rules; do extract $_f | grep -v '^ *#' | grep 'iptables -t mangle -[AFINR] "$AWG_CHAIN"' && fail "$_f: a call that fills the chain and does not wait for the lock (chain_ipt)"; done
 echo 'PASS: a table emptied in the middle of a build does not pass for a whole one'
 echo 'ALL PASS'
