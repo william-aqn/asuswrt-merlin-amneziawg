@@ -4,7 +4,7 @@
 # heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real dnsmasq, ipset, iptables and
 # tc, and real questions and packets from devices of all policies.
 #
-# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [lock_taken] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
+# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [lock_taken] [segments] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
 #   V=1 ...                        print every check, and the addon's journal at the end
 #   TEST_SOURCE=addon/x.sh ...     another copy of the backend, a path inside the repository
 # Each scenario gets a privileged container of its own without any network: the addon writes to /opt,
@@ -26,7 +26,7 @@ if [ -z "${AWG_LAB_IN:-}" ]; then
 FROM alpine:3
 RUN apk add --no-cache dnsmasq ipset iptables iptables-legacy iproute2 conntrack-tools bind-tools busybox-extras python3 openssl
 EOF
-    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway lock_taken limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
+    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway lock_taken segments limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
     OUT=$(mktemp -d) || exit 3; trap 'rm -rf "$OUT"' EXIT
     for s in "$@"; do
         ( MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -e AWG_LAB_IN="$s" -e V="${V:-}" \
@@ -669,6 +669,45 @@ X
     apply; is '…the next Apply does not take that for whole' "$(all | cmp - /tmp/whole && echo whole) $(go D tcp 9.0.0.9)" 'whole vpn'
     anew; echo "$phone; LONG=4.1" > /tmp/who; apply; sleep 2; : > /www/user/awg_log.htm; router do_watchdog >/dev/null 2>&1; settle
     is '…nor does the watchdog' "$(all | cmp - /tmp/whole && echo whole) $(journal | grep -c 'WATCHDOG: routing/marking incomplete (a rule of chain AWG')" 'whole 1'
+}
+
+# The other networks of the home: the guests (G) and somebody who has come home through the VPN server of the firmware (R,
+# 10.8.1.2 behind an interface called tun21). Devices that go into the tunnel have to reach them, and to answer them.
+segments(){
+    cp "$(readlink -f "$(which python3)")" /tmp/bin/amneziawg-go; /tmp/bin/amneziawg-go -c 'import time; time.sleep(600)' &
+    ip netns add R; ip link add tun21 type veth peer name eth0 netns R
+    remote(){ ip addr add 10.8.1.1/24 dev tun21; ip link set tun21 up; echo 0 > /proc/sys/net/ipv4/conf/tun21/rp_filter; }
+    for d in -i -o; do iptables -I FORWARD $d tun21 -j ACCEPT; done      # as the firmware does for its server
+    remote; ip -n R link set lo up; ip -n R addr add 10.8.1.2/24 dev eth0; ip -n R link set eth0 up; ip -n R route add default via 10.8.1.1
+    ping1(){ ip netns exec $1 ping -c1 -W1 $2 >/dev/null 2>&1 && printf 'ok ' || printf 'dead '; }
+    # R to the devices A, B, C, D, then A and C to the guest
+    reach(){ for h in 10 11 12 13; do ping1 R 192.168.50.$h; done; ping1 A 192.168.60.10; ping1 C 192.168.60.10; }
+    all='ok ok ok ok ok ok '; is 'before anything of ours' "$(reach)" "$all"
+    for m in vpn direct; do for d in direct vpn_all; do
+        settings <<X
+awg_default_policy $d
+awg_clients 192.168.50.10,laptop,vpn_geo,;192.168.50.11,tv,direct,;192.168.50.12,ps,vpn_all,
+awg_geo_mode $m
+awg_geo_custom_ips 9.0.0.0/8
+awg_watchdog_hosts 192.0.2.10
+X
+        apply; is "Geo mode $m, default policy $d" "$(reach)$(go C tcp 5.0.0.9)" "${all}vpn"
+    done; done
+    ip link set tun21 down; ip addr flush dev tun21; is 'the VPN server of the firmware is off: its route has gone with it' "$(ip route show table 300 | grep -c tun21)" 0
+    remote; router do_watchdog >/dev/null 2>&1; settle; is '…on again: the next round of the watchdog puts it back' "$(reach)" "$all"
+    r=$(ip route show table 300); router do_watchdog >/dev/null 2>&1; settle; is '…and the one after that has nothing to do' "$([ "$r" = "$(ip route show table 300)" ] && echo same)" same
+    # A row of the device list may name a whole network
+    settings <<X
+awg_default_policy direct
+awg_clients 192.168.60.0/24,guests,vpn_all,
+awg_watchdog_hosts 192.0.2.10
+X
+    apply; is 'the guests as one row: all traffic' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24 lookup 300')" 'vpn 1'
+    apply; is '…and after another Apply' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24 lookup 300')" 'vpn 1'
+    sed -i 's/,vpn_all,/,direct,/; s/^awg_default_policy.*/awg_default_policy vpn_all/' /jffs/addons/custom_settings.txt
+    apply; is '…directly, against the default policy' "$(go G tcp 5.0.0.9) $(go D tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24')" 'isp vpn 1'
+    sed -i 's/^awg_clients.*/awg_clients /' /jffs/addons/custom_settings.txt
+    apply; is '…and the row is gone, with its rule' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24')" 'vpn 0'
 }
 
 . /src/tests/lab/limiter.sh

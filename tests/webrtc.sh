@@ -610,8 +610,8 @@ assert_eq "$(part 'vpn exclude')$(part 'off exclude')" '' 'vpn: such a policy is
 assert_eq "$(grep 'exclude-mode' "$TEST_TMP/result" | sed 's/.*(//')" 'its traffic keeps using Xray, except STUN: it is dropped)
 its traffic keeps using Xray, STUN included)
 its traffic keeps using Xray)' 'and the journal says which'
-# Под --ctrepldst подходят и ОТВЕТЫ, пришедшие из туннеля. Метка увела бы их в таблицу 300, где нет
-# дороги к гостевым сетям, и звонок оттуда бы оглох. Поэтому первое правило обеих цепочек —
+# Под --ctrepldst подходят и ОТВЕТЫ, пришедшие из туннеля. Метка увела бы их в таблицу 300, где дороги
+# назад может и не быть, и звонок оттуда бы оглох. Поэтому первое правило обеих цепочек —
 # «адресовано самому роутеру».
 for _w in 'setup_firewall AWG_CHAIN' 'setup_xray_priority AWG_PRIO_CHAIN'; do
     assert_eq "$(extract "${_w% *}" | grep -F -- "-A \"\$${_w#* }\" " | sed -n '1s/^ *//; 1s/^chain_ipt //; 1s/^iptables -t mangle //; 1p')" \

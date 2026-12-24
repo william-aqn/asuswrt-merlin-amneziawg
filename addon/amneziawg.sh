@@ -5082,6 +5082,30 @@ limiter_sync(){
     esac
 }
 
+# Table 300 leads into the tunnel, and whoever goes there looks up everything in it: a device with "all traffic", what a
+# policy marks, and also what such a device answers. So the home's own networks have to stand in it too. br0 is put in at
+# the start, the subnet of our own server by setup_firewall. This adds the others: guest networks (br1 and up, or an
+# interface of their own like wl0.1) and the clients of the VPN servers of the firmware (tun21, wgs1). Without them such
+# a device could not be reached by somebody who had come home through the router's own VPN server, and could not reach a
+# guest network. Up to 1.5.34 a speed limit in the firmware hid that, for those devices never came into the table.
+# Who may talk to whom is up to the firmware's firewall, as ever. A route goes with its interface, and one that comes
+# later is added by the next round of the watchdog.
+local_routes_sync(){
+    { ip route show table $RT_TABLE; echo '# main'; ip route show table main; } 2>/dev/null | awk '
+        $1 == "#" { main = 1; next }
+        $1 !~ /^[0-9]/ { next }
+        {
+            dev = ""; via = ""
+            for (i = 2; i < NF; i++) { if ($i == "dev") dev = $(i + 1); if ($i == "via") via = " via " $(i + 1) }
+            r = $1 via " dev " dev
+        }
+        !main { have[r] = 1; next }
+        dev ~ /^(br[1-9]|wl[0-9]+\.[0-9]|tun2[0-9]|wgs[0-9])/ && !(r in have) { print r }' | while read -r _r; do
+            ip route replace $_r table $RT_TABLE 2>/dev/null
+        done
+    return 0
+}
+
 # iptables on our marking chain, where every rule counts. rc 4 = the xtables lock is taken: Entware's program takes
 # it for each call and does not wait, and the reload job of the Apply before may be putting up its thirty rules of the
 # DNS interception this very moment. Up to 1.5.34 nobody looked at the answer. The rule was missing from then on, the
@@ -6369,6 +6393,7 @@ setup_firewall(){
     # Dev-scoped, so the kernel purges it automatically when awgs0 goes away; the server's
     # own start re-adds it symmetrically (whichever side comes up second wins).
     [ -n "$srv_net" ] && iface_exists "$AWGS_IFACE" && ip route add "$srv_net" dev "$AWGS_IFACE" table $RT_TABLE 2>/dev/null
+    local_routes_sync
 
     # --- Force DNS through dnsmasq whenever VPN is active ---
     # The global :53 DNAT + DoH/DoT REJECT is the one piece that collides with a co-resident
@@ -6502,7 +6527,7 @@ setup_firewall(){
                 dev_id=$(echo "$dev_id" | tr -d ' '); policy=$(echo "$policy" | tr -d ' '); mac=$(echo "$mac" | tr -d ' ')
                 [ -z "$dev_id" ] && continue
                 [ -n "$mac" ] && continue
-                case "$dev_id" in *[!0-9.]*) continue ;; esac
+                case "$dev_id" in *[!0-9./]*) continue ;; esac      # (a row may name a whole network)
                 case "$policy" in
                     direct)  [ "$default_policy" != "direct" ] && echo "from $dev_id lookup main prio 97" ;;
                     vpn_all) echo "from $dev_id lookup $RT_TABLE prio 99" ;;
@@ -11117,6 +11142,7 @@ heal_base_rules(){
     _heal_base_rule "MASQUERADE"         nat    -I POSTROUTING -o "$IFACE" -j MASQUERADE
     blk_fw_heal "$_ctx"      # after the accepts: one that had to be put back stands above it now
     limiter_sync
+    local_routes_sync
     if [ -n "$AWG_BASE_MISSING" ]; then
         log_msg "Base firewall rules were wiped (firmware firewall restart?) — re-added: $AWG_BASE_MISSING [$_ctx]"
         awg_incident "base rules wiped ($AWG_BASE_MISSING) — re-added by $_ctx"

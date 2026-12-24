@@ -287,18 +287,18 @@ echo 'PASS: the firewall-start hook and the update of the lists'
 lib lock_held heal_base_rules
 cat > "$TEST_TMP/case.sh" <<'EOF'
 . "$TEST_TMP/mock.sh"; . "$TEST_TMP/lib.sh"; fresh
-_heal_base_rule(){ N=$((N + 1)); }; _heal_tcpmss_in(){ N=$((N + 1)); }; blk_fw_heal(){ N=$((N + 1)); }; limiter_sync(){ N=$((N + 1)); }
+_heal_base_rule(){ N=$((N + 1)); }; _heal_tcpmss_in(){ N=$((N + 1)); }; blk_fw_heal(){ N=$((N + 1)); }; limiter_sync(){ N=$((N + 1)); }; local_routes_sync(){ N=$((N + 1)); }
 h(){ N=0; heal_base_rules test; echo "$1: rc $?, looked at $N"; }
 h 'nobody is at work'; lock; h 'an operation is'; unlock; h 'it is over'; lock 999999999; h 'its process is dead'; mkdir -p "$LOCKDIR"; rm -f "$LOCKDIR/pid"; h 'a lock without a pid'
 AWG_LOCK_PID=$$; lock $$; h 'the lock is our own'
 EOF
 run_case 'base rules'
-assert_eq "$(cat "$TEST_TMP/result")" 'nobody is at work: rc 0, looked at 8
+assert_eq "$(cat "$TEST_TMP/result")" 'nobody is at work: rc 0, looked at 9
 an operation is: rc 0, looked at 0
-it is over: rc 0, looked at 8
-its process is dead: rc 0, looked at 8
-a lock without a pid: rc 0, looked at 8
-the lock is our own: rc 0, looked at 8' 'the base rules'
+it is over: rc 0, looked at 9
+its process is dead: rc 0, looked at 9
+a lock without a pid: rc 0, looked at 9
+the lock is our own: rc 0, looked at 9' 'the base rules'
 echo 'PASS: the base rules stand down for a live operation of somebody else only'
 
 # 5. Прошивка чистит таблицу посреди сборки ------------------------------------------------------
