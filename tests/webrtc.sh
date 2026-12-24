@@ -619,8 +619,8 @@ for _w in 'setup_firewall AWG_CHAIN' 'setup_xray_priority AWG_PRIO_CHAIN'; do
 done
 # Xray that starts or stops after us is noticed by the watchdog, and the IPv6 half depends on it too:
 # the last part of do_watchdog, run on its own.
-{ cat "$TEST_TMP/lib.sh"; echo 'tick(){'; extract do_watchdog | sed -n '/^    local _hp$/,$p'; } > "$TEST_TMP/lib2.sh"
-grep -q '^ *cleanup_xray_priority$' "$TEST_TMP/lib2.sh" || fail 'the Xray part of do_watchdog was not found'
+{ cat "$TEST_TMP/lib.sh"; extract lock_held; echo 'tick(){'; extract do_watchdog | sed -n '/^    if is_running && ! lock_held; then$/,$p'; } > "$TEST_TMP/lib2.sh"
+grep -q 'WATCHDOG: xray no longer capturing' "$TEST_TMP/lib2.sh" || fail 'the Xray part of do_watchdog was not found'
 mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
 cat > "$TEST_TMP/case.sh" <<'EOF'
 . "$TEST_TMP/lib.sh"

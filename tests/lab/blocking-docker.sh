@@ -1,9 +1,9 @@
 #!/bin/sh
-# Lab for blocking (awg_blk_*, 1.5.33) and for the traffic analysis: the addon's REAL backend
-# (setup_firewall, heal_base_rules, cleanup_firewall, do_analyze_start …) with a real dnsmasq, ipset and
-# iptables, and real questions and packets from devices of all policies.
+# Lab for blocking (awg_blk_*, 1.5.33), for the traffic analysis and for the watchdog: the addon's REAL
+# backend (setup_firewall, heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real
+# dnsmasq, ipset and iptables, and real questions and packets from devices of all policies.
 #
-# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray]
+# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway]
 #   V=1 ...                        print every check, and the addon's journal at the end
 #   TEST_SOURCE=addon/x.sh ...     another copy of the backend, a path inside the repository
 # Each scenario gets a privileged container of its own without any network: the addon writes to /opt,
@@ -24,7 +24,7 @@ if [ -z "${AWG_LAB_IN:-}" ]; then
 FROM alpine:3
 RUN apk add --no-cache dnsmasq ipset iptables iptables-legacy iproute2 conntrack-tools bind-tools busybox-extras python3 openssl
 EOF
-    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray
+    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway
     OUT=$(mktemp -d) || exit 3; trap 'rm -rf "$OUT"' EXIT
     for s in "$@"; do
         ( MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -e AWG_LAB_IN="$s" -e V="${V:-}" \
@@ -522,6 +522,112 @@ awg_geo_custom_ips 192.0.2.50
 X
     apply
     is 'lists cleared: the proxy again' "$(go B tcp 5.5.5.5) $(iptables -t mangle -S AWG_PRIO | grep -c awg_blk) $(ipset list -n | grep -c blk)" "xray 0 0"
+}
+
+# The chain that marks the packets is gone. The firmware does that when it loads the mangle table anew for traditional
+# QoS or the bandwidth limiter, and with "service restart_qos" nobody calls firewall-start afterwards. Nothing of the
+# watchdog is replaced here: its own look at the tunnel, the real locks, the real rebuild.
+watchdog(){
+    cp "$(readlink -f "$(which python3)")" /tmp/bin/amneziawg-go; /tmp/bin/amneziawg-go -c 'import time; time.sleep(600)' &
+    settings <<X
+$DEVICES
+awg_geo_custom_domains yt.example
+awg_watchdog_hosts 192.0.2.10
+X
+    qos(){ printf '%s\n' '*mangle' ':PREROUTING ACCEPT [0:0]' ':FORWARD ACCEPT [0:0]' ':QOSO0 - [0:0]' '-A FORWARD -o wan -j QOSO0' COMMIT | iptables-restore; }
+    tick(){ : > /www/user/awg_log.htm; router do_watchdog >/dev/null 2>&1; settle; }
+    # how often the rules were put up anew, and what the watchdog had to say about them
+    said(){ echo "$(journal | grep -c 'Firewall/routes re-applied') $(journal | sed -n 's/.*WATCHDOG: .*marking \([^,]*\).*/\1/p')"; }
+    chains(){ echo "$(iptables -t mangle -S PREROUTING | grep -c -- '-j AWG$') $(iptables -t mangle -S AWG 2>/dev/null | grep -c MARK)"; }
+    apply; rules=$(chains); tick                    # the first round puts up the base rules of do_start, which the lab leaves out
+    is 'a listed name' "$(visit A yt.example)" vpn
+    tick; is 'all is well: nothing to do' "$(journal)" ''
+    qos; is 'QoS has loaded the table anew: past the VPN' "$(visit A yt.example) $(chains)" 'isp 0 0'
+    tick; is 'one round of the watchdog: rebuilt once' "$(said)" '1 incomplete (mangle chain AWG'
+    is '…through the VPN again' "$(visit A yt.example) $(chains)" "vpn $rules"
+    tick; is '…and the next round leaves it alone' "$(said)" '0 '
+    iptables -t mangle -F; tick; is 'the table was only emptied' "$(said) $(chains)" "1 incomplete (mangle PREROUTING hook $rules"
+    qos; : > /www/user/awg_log.htm; router do_firewall_restart fast >/dev/null 2>&1; settle
+    is 'the same through the firewall-start script' "$(said) $(visit A yt.example)" '1  vpn'
+
+    # What stays: a device with a limit in the bandwidth limiter. The firmware takes it out of PREROUTING before our jump is
+    # reached (the rules are those of add_bandwidth_limiter_rules), whoever puts the chain back. "All traffic" goes by an ip rule.
+    limiter(){
+        { printf '%s\n' '*mangle' ':PREROUTING ACCEPT [0:0]' ':OUTPUT ACCEPT [0:0]'
+          for i in "$@"; do printf -- "-A PREROUTING -s $i ! -d 192.168.50.1/255.255.255.0 -j %s\n" 'MARK --set-mark 30' RETURN; done; echo COMMIT; } | iptables-restore
+    }
+    limiter 192.168.50.10 192.168.50.12; tick
+    is 'the bandwidth limiter: rebuilt, but a device with a limit still goes past the VPN, unless it has "all traffic"' \
+        "$(said) $(chains) $(visit A yt.example) $(visit C yt.example)" "1 incomplete (mangle chain AWG $rules isp vpn"
+    limiter; tick; is '…without the limit through the VPN again' "$(said) $(visit A yt.example)" '1 incomplete (mangle chain AWG vpn'
+
+    flock /run/xtables.lock sleep 60 & usleep 200000; tick; kill $(pidof sleep) 2>/dev/null; usleep 200000
+    is 'somebody holds the lock of iptables all the time: hands off' "$(said | cut -d: -f1) $(chains)" "0 probe inconclusive (iptables -C rc=4 $rules"
+
+    # Somebody else restarts the firewall at the same time. First: it begins while the watchdog waits for an answer
+    # through the tunnel, and takes long enough to have the rules down when the watchdog looks for them.
+    other="AWG_LIB_MODE=1 sh -c '. \"\$0\"; PATH=\"/tmp/bin:\$PATH\"; do_firewall_restart' \"\$SCRIPT\" >/dev/null 2>&1"
+    cat > /tmp/bin/ping <<X
+#!/bin/sh
+rm /tmp/bin/ping; ( $other; echo > /tmp/other ) &
+n=0; while [ ! -f /tmp/down ] && [ \$n -lt 200 ]; do usleep 50000; n=\$((n+1)); done
+exec ping "\$@"
+X
+    printf '%s\n' '#!/bin/sh' 'iptables -t mangle -S AWG >/dev/null 2>&1 || { rm /tmp/bin/ip; echo > /tmp/down; sleep 8; }' \
+        "exec $(which ip) \"\$@\"" > /tmp/bin/ip
+    chmod +x /tmp/bin/ping /tmp/bin/ip; tick
+    n=0; while [ ! -f /tmp/other ] && [ $n -lt 300 ]; do usleep 100000; n=$((n+1)); done; settle
+    is 'an operation has them down: rebuilt once, and not by the watchdog' "$(said) $(journal | grep -c '\[watchdog\]') $(ls /tmp/down) $(chains) $(visit A yt.example)" "1  0 /tmp/down $rules vpn"
+    # Then: it comes and goes before the lock is the watchdog's (which gets the block lists ready meanwhile).
+    echo 'awg_blk_domains ads.example' >> /jffs/addons/custom_settings.txt; apply; qos
+    printf '%s\n' '#!/bin/sh' "case \"\$*\" in *.conf.w*) rm /tmp/bin/mkdir; $other ;; esac" 'exec /bin/mkdir "$@"' > /tmp/bin/mkdir; chmod +x /tmp/bin/mkdir
+    tick; is 'an operation has put them up meanwhile: rebuilt once, and not by the watchdog' \
+        "$(said) $(journal | grep -c 'nothing to re-apply') $(ls /tmp/bin/mkdir 2>/dev/null) $(chains) $(visit A yt.example)" "1 incomplete (mangle chain AWG 1  $rules vpn"
+}
+
+# The firmware restarts its firewall while an operation of ours fills the tables: it empties them as a whole (or spares
+# the marks), and its firewall-start script comes when that operation is over, or still at work, or not at all (watchdog).
+midway(){
+    cp "$(readlink -f "$(which python3)")" /tmp/bin/amneziawg-go; /tmp/bin/amneziawg-go -c 'import time; time.sleep(600)' &
+    ipt=$(which iptables); empty="$ipt -t mangle -F"; hook="AWG_LIB_MODE=1 sh -c '. \"\$0\"; PATH=\"/tmp/bin:\$PATH\"; do_firewall_restart fast' \"\$SCRIPT\" >/dev/null 2>&1"
+    # $1 = with or without a phone, .13
+    devices(){ settings <<X
+$DEVICES${1:-}
+awg_geo_custom_domains yt.example
+awg_watchdog_hosts 192.0.2.10
+X
+    }
+    phone=';192.168.50.13,phone,vpn_geo,'
+    clear(){ : > /www/user/awg_log.htm; rm -f /tmp/hit /tmp/hooked; }
+    tick(){ router do_watchdog >/dev/null 2>&1; settle; }
+    start(){ router do_firewall_restart fast >/dev/null 2>&1; settle; }
+    # The next call of program $1 with "$2" in it is the moment; $3 = what the firmware does then.
+    hit(){ clear; printf '%s\n' '#!/bin/sh' "case \"\$*\" in *'$2'*) rm /tmp/bin/$1; echo > /tmp/hit; $3 ;; esac" "exec $(which $1) \"\$@\"" > /tmp/bin/$1; chmod +x /tmp/bin/$1; }
+    # the rules in the chain, the jump to it, the masquerading of the tunnel; where A and the phone go
+    now(){ echo "$(iptables -t mangle -S AWG 2>/dev/null | grep -c '^-A') $(iptables -t mangle -S PREROUTING | grep -c -- '-j AWG$') $(iptables -t nat -S POSTROUTING | grep -c awg0) $(visit A yt.example) $(visit D yt.example)"; }
+    was_hit(){ [ -f /tmp/hit ] || echo 'NOT HIT, '; }
+
+    devices "$phone"; apply; tick; whole=$(now)
+    is 'undisturbed' "$whole" "$(iptables -t mangle -S AWG | grep -c '^-A') 1 1 vpn vpn"
+    for by in start tick; do
+        devices; apply; devices "$phone"; hit iptables '-A AWG -s 192.168.50.13' "$empty"; apply
+        is "$by: an Apply is hit between two devices: nobody takes that for whole" "$(was_hit)$(now | cut -d' ' -f2-4)" '0 1 isp'
+        $by; is "$by: …and it is put right" "$(now)" "$whole"
+        hit logger 'Policies unchanged' "$empty"; apply
+        is "$by: an Apply that has nothing to change is hit" "$(was_hit)$(journal | grep -c 'Policies unchanged') $(now)" '1 0 0 1 isp isp'
+        $by; is "$by: …and it is put right, too" "$(now)" "$whole"
+    done
+    # The script comes in while the operation is at work, and the masquerading is gone, which that one has put up long
+    # ago. $2 = the moment, $3 = what happens to the marks, $4 = how often they are put up, how often found in place
+    with_script(){
+        hit iptables "$2" "$3; $ipt -t nat -D POSTROUTING -o awg0 -j MASQUERADE; ( $hook; echo > /tmp/hooked ) & sleep 2"
+        router do_firewall_restart >/dev/null 2>&1
+        n=0; while [ ! -f /tmp/hooked ] && [ $n -lt 400 ]; do usleep 100000; n=$((n+1)); done; settle
+        is "$1" "$(was_hit)$(journal | grep -c 'Firewall/routes re-applied') $(journal | grep -c 'nothing to re-apply') $(now)" "$4 $whole"
+    }
+    with_script 'the script waits for the operation, and puts up anew what that one has lost' '-A AWG -s 192.168.50.13' "$empty" '2 0'
+    with_script 'hit before the chain: the operation puts it up whole, the script sees to the masquerading only' '-t mangle -N AWG' "$empty" '1 1'
+    with_script 'the firmware spares the marks (3006): the script waits all the same, and sees to the masquerading' '-A AWG -s 192.168.50.13' true '1 1'
 }
 
 "$AWG_LAB_IN"

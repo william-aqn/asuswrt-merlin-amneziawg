@@ -4,7 +4,7 @@
 # Userspace amneziawg-go, per-device policy routing, GeoIP/GeoSite
 # =============================================================
 
-AWG_VERSION="1.5.33"
+AWG_VERSION="1.5.34"
 ADDON_DIR="/jffs/addons/amneziawg"
 AWG_DIR="/opt/amneziawg"
 CONF="$AWG_DIR/awg0.conf"
@@ -1819,6 +1819,13 @@ release_lock(){
     p=$(cat "$LOCKDIR/pid" 2>/dev/null)
     [ -n "$p" ] && [ "$p" != "${AWG_LOCK_PID:-$$}" ] && return 0
     rm -rf "$LOCKDIR"
+}
+
+# Is ANOTHER operation at work right now? Our own lock does not count, nor does that of a dead holder.
+lock_held(){
+    local _p=""
+    { read -r _p < "$LOCKDIR/pid"; } 2>/dev/null
+    [ -n "$_p" ] && [ "$_p" != "$AWG_LOCK_PID" ] && kill -0 "$_p" 2>/dev/null
 }
 
 human_size(){
@@ -6090,11 +6097,20 @@ setup_firewall(){
     if [ "$_chain_dirty" = 1 ]; then
     rm -f "$CHAIN_SIG_FILE"   # stale the moment we start touching the chain
 
+    # --- Hook the chain into PREROUTING: before its first rule, and at no other place. A restart of the
+    #     firewall or of QoS empties PREROUTING together with our chains (or spares both), so a jump that
+    #     is still there proves that everything written since is there too; firewall-start, the watchdog
+    #     and the next Apply go by it. Up to 1.5.33 the jump came last, and a restart in the middle of a
+    #     start or an Apply left a chain without its first rules, or an empty one, that all of them took
+    #     for intact. (ipt_add_once: a lock-blip on the -C guard must not stack a duplicate jump.) ---
+    iptables -t mangle -N "$AWG_CHAIN" 2>/dev/null
+    ipt_add_once mangle -A PREROUTING -j "$AWG_CHAIN"
+
     # The chain the Geo rules below jump to when the WebRTC protection is on. Before the flush:
     # finding out how to match STUN takes a dozen iptables calls.
     webrtc_chain_build "$default_policy"
 
-    # --- Create custom chain in mangle table ---
+    # --- Fill the custom chain in the mangle table ---
     iptables -t mangle -N "$AWG_CHAIN" 2>/dev/null || iptables -t mangle -F "$AWG_CHAIN"
 
     # --- Exclusion rules (evaluated first) ---
@@ -6203,11 +6219,6 @@ setup_firewall(){
     # not get in for a passing reason: the next Apply is the retry.)
     [ "$AWG_RTC_RETRY" = 1 ] || printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"
     fi   # end of the _chain_dirty rebuild block (hot apply)
-
-    # --- Hook chain into PREROUTING (ipt_add_once: a lock-blip on the -C guard must not
-    #     stack a duplicate jump — packets would traverse AWG twice and cleanup's single
-    #     -D used to leave the extra copy behind) ---
-    ipt_add_once mangle -A PREROUTING -j "$AWG_CHAIN"
 
     # --- Single fwmark rule for all marked traffic ---
     ip_rule_replace fwmark "$FWMARK" lookup $RT_TABLE prio 98
@@ -7303,7 +7314,7 @@ diag_marks(){
     if [ -n "$_dump" ]; then printf '%s\n' "$_dump" | head -n 240 | sed 's/^/  /'; fi
     if [ "$_n" -gt 240 ]; then echo "  ... ($((_n - 240)) more line(s) not shown)"; fi
     if ! _cnt=$(mangle_chain_counters "$AWG_CHAIN"); then
-        echo "marked packets       : (chain $AWG_CHAIN not listable — tunnel stopped?)"
+        echo "marked packets       : (chain $AWG_CHAIN not listable: the tunnel is stopped, or the chain is gone)"
         return 0
     fi
     # Counters restart whenever the chain is rebuilt (a policy change), so read them as
@@ -10813,24 +10824,35 @@ repin_endpoint_route(){
 # --- Watchdog (called by cron every 5 min) ---
 
 # One-shot probe of the two things a firmware firewall restart clobbers ON SOME BUILDS while
-# the tunnel stays up: our mangle PREROUTING hook (the packet marking) and the table-$RT_TABLE
-# policy route. NB this is NOT the whole wipe surface: 3006.102.x rebuilds were field-caught
-# SPARING both of these while wiping the filter/nat/mangle-FORWARD base rules instead — that
-# class is covered by heal_base_rules below, not by this probe.
+# the tunnel stays up: our mangle PREROUTING hook (the packet marking; it stands for all the
+# rules of the chain, see where setup_firewall puts it in) and the table-$RT_TABLE policy route.
+# NB this is NOT the whole wipe surface: 3006.102.x rebuilds were field-caught SPARING both of
+# these while wiping the filter/nat/mangle-FORWARD base rules instead — that class is covered by
+# heal_base_rules below, not by this probe.
 # THREE-way verdict, because `iptables -C` exit codes are NOT binary:
 #   0 = both present; 1 = something is genuinely ABSENT (kernel table reads are atomic, so
-#       rc=1 is trustworthy; it also covers "chain gone" — same thing for us);
+#       rc=1 is trustworthy);
 #   2 = the PROBE ITSELF failed — table state UNKNOWN. iptables rc>=2 is lock/exec trouble,
 #       not absence: Entware iptables 1.4.21 takes the global xtables lock for EVERY op
 #       including -C (and no -w is available across the fleet), so a collision with any
 #       concurrent iptables exits rc=4 "Another app is currently holding the xtables lock";
 #       a sick binary gives 139, fork pressure its own codes.
+# One absence answers with rc=2 as well: when the CHAIN is gone, -C cannot even read the rule we
+# ask for ("Couldn't load target `AWG'"). The firmware leaves it so whenever it loads the whole
+# mangle table anew, as it does for traditional QoS and the bandwidth limiter (iptables-restore
+# without -n in qos.c; other rebuilds empty it, -F, or leave it alone). Up to 1.5.33 that passed for
+# a sick probe, and the watchdog never put the chain back. So the chain is then asked for by its name,
+# and only "no such chain" in as many words counts as absent: rc=1 alone will not do, 1.4.21 also
+# ends with it over a rule it cannot print.
 # Detail for the journal lands in AWG_MARKS_MISSING / AWG_MARKS_ERR (reset on each call).
 awg_marks_state(){
     AWG_MARKS_MISSING=""; AWG_MARKS_ERR=""
     local _rc _err
     _err=$(iptables -t mangle -C PREROUTING -j "$AWG_CHAIN" 2>&1); _rc=$?
     if [ $_rc -ge 2 ]; then
+        case "$(iptables -t mangle -S "$AWG_CHAIN" 2>&1)" in
+            *"No chain/target/match by that name"*) AWG_MARKS_MISSING="mangle chain $AWG_CHAIN"; return 1 ;;
+        esac
         AWG_MARKS_ERR="iptables -C rc=$_rc: $(printf '%s' "$_err" | tr '\n' ' ' | cut -c1-160)"
         return 2
     fi
@@ -10840,6 +10862,16 @@ awg_marks_state(){
     if [ $_rc -ge 2 ]; then AWG_MARKS_ERR="route probe rc=$_rc"; return 2; fi
     if [ $_rc -eq 1 ]; then AWG_MARKS_MISSING="policy route in table $RT_TABLE"; return 1; fi
     return 0
+}
+
+# Is all of that certainly in place? A sick probe gets a second look a second later.
+awg_marks_ok(){
+    awg_marks_state
+    case $? in
+        0) return 0 ;;
+        2) sleep 1; awg_marks_state ;;
+        *) return 1 ;;
+    esac
 }
 
 # One rule for heal_base_rules: -C probe with the 3-way rc discipline (rc=1 is the only
@@ -10914,11 +10946,7 @@ heal_base_rules(){
     # rules itself; don't interleave writes with it. (A dup from that race would be benign —
     # identical rules, drained at stop — but it's cheaper to not create it. A DEAD holder's
     # lock does not stand down the heal: the crashed op may be exactly why rules are missing.)
-    if [ -d "$LOCKDIR" ]; then
-        local _hp
-        _hp=$(cat "$LOCKDIR/pid" 2>/dev/null)
-        [ -n "$_hp" ] && kill -0 "$_hp" 2>/dev/null && return 0
-    fi
+    lock_held && return 0
     AWG_BASE_MISSING=""; AWG_BASE_SICK=""
     _heal_base_rule "INPUT accept"       filter -I INPUT   -i "$IFACE" -j ACCEPT
     _heal_base_rule "FORWARD accept in"  filter -I FORWARD -i "$IFACE" -j ACCEPT
@@ -11097,7 +11125,7 @@ do_watchdog(){
     #   - heal only on TWO "absent" reads 2 s apart (a real firewall wipe is still gone
     #     2 s later; a lock blip is not; absent reads are atomic, so they need not be
     #     consecutive — an unknown between two absents doesn't un-confirm them);
-    #   - a sick probe (rc>=2) = state UNKNOWN: never tear down a possibly-working
+    #   - a sick probe (awg_marks_state says 2) = state UNKNOWN: never tear down a possibly-working
     #     firewall on it — log the reason (visible in the journal, so the field can
     #     confirm the mechanism) and let the next tick re-check.
     local _mstate=0 _mabsent=0 _mtry=1 _mblip=""
@@ -11112,8 +11140,13 @@ do_watchdog(){
         [ $_mtry -le 3 ] && sleep 2
     done
     if [ $_mabsent -ge 2 ]; then
-        log_msg "WATCHDOG: routing/marking incomplete ($AWG_MARKS_MISSING, confirmed by re-read), re-applying firewall/routes"
-        do_firewall_restart
+        # An operation begun since the look at the lock above (the tunnel probe alone takes seconds) has
+        # them down for the moment and puts them up again itself. One that ends right after this question
+        # is noticed under the lock ("recheck").
+        if ! lock_held; then
+            log_msg "WATCHDOG: routing/marking incomplete ($AWG_MARKS_MISSING, confirmed by re-read), re-applying firewall/routes"
+            do_firewall_restart recheck
+        fi
     elif [ $_mstate -ne 0 ]; then
         # Never reached a clean "intact" read, but couldn't confirm a wipe either
         # (persistent lock blips / a single unconfirmed absent). Nothing destructive.
@@ -11138,9 +11171,7 @@ do_watchdog(){
     # heal above already ran do_firewall_restart, setup_xray_priority ran with it and this is a
     # no-op.) An operation begun since the look at the lock above builds these chains itself: two
     # writers would leave rules twice, or take down what the other has just put up.
-    local _hp
-    _hp=$(cat "$LOCKDIR/pid" 2>/dev/null)
-    if is_running && ! { [ -n "$_hp" ] && kill -0 "$_hp" 2>/dev/null; }; then
+    if is_running && ! lock_held; then
         if xray_redirect_active; then
             iptables -t mangle -C PREROUTING -j "$AWG_PRIO_CHAIN" 2>/dev/null || {
                 log_msg "WATCHDOG: xray now capturing but AWG_PRIO absent — installing tunnel priority"
@@ -11584,8 +11615,8 @@ do_firewall_restart(){
     # Fast path (the firewall-start hook passes "fast"): if the firmware's firewall restart
     # did NOT actually clobber our mangle hook or the tunnel routes, there's nothing to
     # rebuild — skip the full teardown+rebuild and its brief leak/blackhole window. Internal
-    # callers (awgupdategeo, update_geo, watchdog heal) call WITHOUT "fast" to force a full
-    # rebuild (e.g. to reload a freshly downloaded ipset).
+    # callers (awgupdategeo, update_geo) call WITHOUT "fast" to force a full rebuild (e.g. to
+    # reload a freshly downloaded ipset); the watchdog passes "recheck", see below.
     # awg_marks_state (not a bare -C): an xtables-lock blip used to read as "clobbered" and
     # burn a needless full rebuild. Verified-present (0) skips; a sick probe retries once,
     # then falls through to the rebuild — the safe default right after a REAL firewall
@@ -11595,19 +11626,24 @@ do_firewall_restart(){
     # MASQUERADE gone → geo LAN one-way-dead for 3 h while this path kept skipping). The
     # skip therefore re-asserts the base rules inline — six -C probes when nothing is wrong,
     # a targeted re-add (no teardown, no blackhole window) when the firmware ate them.
-    if [ "$1" = "fast" ]; then
-        awg_marks_state
-        case $? in
-            0) heal_base_rules "firewall-start"; return 0 ;;
-            2) sleep 1
-               awg_marks_state && { heal_base_rules "firewall-start"; return 0; } ;;
-        esac
-    fi
+    # Not while another operation is at work: part of what it has put up may be gone (the accepts and
+    # MASQUERADE of a start, which it will not look at again), the rest is still to come. That look has
+    # to wait for its end, under the lock below.
+    if [ "$1" = "fast" ] && ! lock_held && awg_marks_ok; then heal_base_rules "firewall-start"; return 0; fi
     log_msg "Firewall restart detected, re-applying routes and rules"
     blk_warm
     acquire_lock || { log_msg "Cannot acquire lock, aborting firewall restart"; return 1; }
     # A Stop that came first took everything down: rules put up now would have nobody to take them away again.
     is_running || { release_lock; return 0; }
+    # Whoever sent us here ("fast", or the watchdog's "recheck") looked a while ago: blk_warm and the wait
+    # for the lock lie in between. An operation that has come and gone since has put everything up anew,
+    # and nobody should lose the VPN for another 10-15 s over that.
+    if [ -n "$1" ] && awg_marks_ok; then
+        [ "$1" = "fast" ] && heal_base_rules "firewall-start"      # (the watchdog does that itself)
+        release_lock
+        log_msg "Routes and rules are in place by now — nothing to re-apply"
+        return 0
+    fi
 
     # --- Tear down current routing + firewall (mirror do_stop; drain = remove every copy) ---
     ipt_drain -D INPUT -i "$IFACE" -j ACCEPT

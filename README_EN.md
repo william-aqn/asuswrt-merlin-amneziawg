@@ -506,7 +506,8 @@ A: Yes. Verified live on a GT-AX6000 with Adaptive QoS (Trend Micro): to QoS the
 Honest limitations:
 - **per-app and per-device QoS priorities don't apply to traffic inside the tunnel** — QoS can't see that it's YouTube from the TV in there; that's a property of any router VPN, not of the addon. Prioritizing/limiting the tunnel as a whole works; direct devices classify as usual;
 - on weaker routers mind the combined CPU load: the QoS DPI engine + amneziawg-go's userspace crypto;
-- an unlikely but possible packet-mark conflict mainly concerns **traditional QoS** (Adaptive on HND platforms marks at the kernel/conntrack level and doesn't sit in iptables ahead of our chain). The symptom is unambiguous: after enabling QoS, geo devices stop going through the tunnel — grab the diagnostics (it shows the AWG chain and counters) and write to the chat.
+- **Bandwidth Limiter**: if a device has a limit, the firmware takes its traffic before it reaches the addon's rules. Under a Geo policy or the default policy such a device goes past the VPN. Give it «VPN: all traffic» or remove the limit;
+- with the other QoS types a packet-mark conflict is unlikely (Adaptive on HND platforms marks at the kernel/conntrack level and doesn't sit in iptables ahead of our chain). If geo devices still don't go through the tunnel ten minutes after enabling QoS (by then the addon has put back the rules the firmware erased, since 1.5.34), grab the diagnostics (it shows the AWG chain and counters) and write to the chat.
 
 **Q: `ipset` prints `Warning: Kernel support protocol versions 6-6 while userspace supports protocol versions 6-7`?**
 
