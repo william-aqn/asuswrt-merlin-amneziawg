@@ -860,9 +860,10 @@ before reload_dnsmasq 'service restart_dnsmasq >' '[ "$(dnsmasq_conf_sig)" = "$_
 before setup_firewall '[ -d /tmp/.awg_dnsreload ] && _stale=1 ;;' '|| [ $_stale = 1 ]; then'
 before reload_dnsmasq 'service restart_dnsmasq >' '[ -n "$_sig" ] && [ -f "$DNSRELOAD_SIG" ] && echo "${newpid}|${_sig}" > "$DNSRELOAD_SIG"'
 before reload_dnsmasq 'wait_for_dns $_dw' '1) is_running && intercept_wanted && setup_dns_interception ;;'
+before setup_dns_interception '-d "$doh_ip" -p udp --dport 443 -j REJECT' 'if is_running && intercept_wanted; then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi'      # a Stop in the middle of it
 before reload_dnsmasq 'wait_for_dns $_dw' '0) dns_intercept_active && ! intercept_wanted && cleanup_dns_interception ;;'
 before do_start 'awg_conf_remove' 'if ! wait_for_iface "$IFACE" 10; then'
-before do_stop 'ip link del "$IFACE"' '[ -f /tmp/.awg_dns_ip ] && cleanup_dns_interception'
+before do_stop 'ip link del "$IFACE"' '    cleanup_dns_interception'      # whether /tmp/.awg_dns_ip is there or not
 before setup_firewall '- $_bw" > "$BLK_STATE"' '! intercept_wanted; then'
 before setup_firewall 'blk_names "$_cd"' 'blk_drop_covered "$_cd/marks"'
 before setup_firewall 'blk_fw_sync "$_blk_rc"' 'reload_dnsmasq "$_want_intercept"'

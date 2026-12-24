@@ -1491,9 +1491,11 @@ flush_conntrack(){
 # per call). Duplicate copies accumulated in the field (9x TCPMSS clamp pairs on one report):
 # every start that raced an already-up tunnel APPENDED a fresh set while each stop removed
 # exactly ONE — monotonic growth. Usage: ipt_drain <iptables args of the -D form>.
+# A taken lock (rc 4) does not mean "no such copy", so it is waited for, 8 s in all at most (ipt_wait). Two teardowns
+# at the same time, a Stop and the job of the Apply before it, used to leave some of each other's rules behind.
 ipt_drain(){
     local _n=0
-    while [ $_n -lt 25 ] && iptables "$@" 2>/dev/null; do _n=$((_n + 1)); done
+    while [ $_n -lt 25 ] && ipt_wait iptables "$@"; do _n=$((_n + 1)); done
     return 0
 }
 
@@ -2948,7 +2950,9 @@ setup_dns_interception(){
         ipt_add_once filter -I FORWARD -i br0 -d "$doh_ip" -p tcp --dport 443 -j REJECT
         ipt_add_once filter -I FORWARD -i br0 -d "$doh_ip" -p udp --dport 443 -j REJECT
     done
-    log_msg "DNS interception enabled"
+    # Fifteen rules take a while, and not everybody who comes here holds the lock: stopped meanwhile, or not wanted
+    # any more (an Apply with the compatibility mode on has looked for them too early)? Then they go again.
+    if is_running && intercept_wanted; then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi
 }
 
 # Validated tunnel-DNS servers from awg_dns (comma/space separated): echoes up to 3 IPv4s.
@@ -9489,8 +9493,9 @@ do_stop(){
     ip link set "$IFACE" down 2>/dev/null
     ip link del "$IFACE" 2>/dev/null
     rm -f /var/run/amneziawg/"$IFACE".sock
-    # A reload job of the start before may have put the DNS interception up after cleanup_firewall took it down.
-    [ -f /tmp/.awg_dns_ip ] && cleanup_dns_interception
+    # A reload job of the start before may have put the DNS interception up after cleanup_firewall took it down, or the
+    # rest of it (then /tmp/.awg_dns_ip is gone already). From here on the job sees that we are stopped.
+    cleanup_dns_interception
     # No daemon -> no "running config" (conf md5 + which profile) to compare against, and no
     # probe verdict about a tunnel that is gone.
     rm -f "$RUNNING_CONF_SIG" "$RUNNING_PF" "$PROBE_STATE"
@@ -11110,6 +11115,9 @@ do_watchdog(){
     # Heartbeat FIRST (before any early return): proves in diag that the cron actually fires.
     # A watchdog that silently never runs is indistinguishable from a healthy one otherwise.
     date '+%Y-%m-%d %H:%M:%S' > /tmp/.awg_wd_beat 2>/dev/null
+    # Whoever stops or starts the tunnel from now on is right, and this round is not: see the restart below.
+    local _wgen=""
+    { read -r _wgen < "/tmp/.${IFACE}_gen"; } 2>/dev/null
 
     # An update in progress deliberately stops the VPN (finalize_ipk_install: stop → wait →
     # opkg remove+install → restart). The watchdog must NOT self-heal into that window — a tick
@@ -11225,15 +11233,18 @@ do_watchdog(){
         # from "tunnel up but traffic misrouted" (fresh handshake, RX growing) in the report.
         is_running && log_msg "  awg show: $("$AWG_BIN" show "$IFACE" 2>&1 | grep -iE 'latest handshake|transfer' | tr '\n' '|' | sed 's/|$//')"
         printf '%s\n%s\n' "$((fails + 1))" "$now" > "$wd_state" 2>/dev/null
-        # The start half carries the generation this stop wrote: a user Stop (or any other
-        # stop/start) landing in the gap wins — the watchdog must not resurrect a tunnel the
-        # user just stopped. A stop that could not take the lock (a live holder — an operation
+        # The stop carries the generation of the beginning of this round, the start half the one
+        # this stop wrote: a user Stop (or any other stop/start) that came meanwhile wins — the
+        # watchdog must not resurrect a tunnel the user just stopped. The probe above takes up to
+        # 20 s when nothing answers, and that is when people press Stop: until 1.5.34 the VPN came
+        # back a few seconds later. A stop that could not take the lock (a live holder — an operation
         # already acting on the tunnel) restarts nothing; the next tick re-evaluates.
         local _wrc
-        do_stop "" watchdog 2>/dev/null; _wrc=$?
-        [ "$_wrc" = 0 ] || return
-        wait_for_pid_exit amneziawg-go 10
-        do_start "$AWG_GEN_STOPPED"; _wrc=$?
+        do_stop "" watchdog "$_wgen" 2>/dev/null; _wrc=$?
+        if [ "$_wrc" = 0 ]; then
+            wait_for_pid_exit amneziawg-go 10
+            do_start "$AWG_GEN_STOPPED"; _wrc=$?
+        fi
         [ "$_wrc" = 2 ] && log_msg "WATCHDOG: restart superseded by a newer stop/start — leaving the tunnel as that operation left it"
         return
     fi

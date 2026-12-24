@@ -249,6 +249,19 @@ awg_blk_domains ads.example,plain.example
 X
     router setup_firewall >/dev/null 2>&1; usleep 500000; router do_stop user >/dev/null 2>&1; settle
     is 'stopped in the middle of a start: open, DNS is left alone' "$(visit B plain.example) $(intercepted) $(iptables -S FORWARD | grep -c 'dport 853\|dport 443')" "isp 0 0"
+    # ... and in the very moment in which that job puts the interception up, rule by rule. It is held up at the first of them:
+    # until the Stop is through, or only until the Stop has taken down what it found (the interface goes later).
+    ipt=$(which iptables); ipr=$(which ip); last='-i br0 -d 149.112.112.112 -p udp --dport 443 -j REJECT'
+    printf '%s\n' '#!/bin/sh' "case \"\$*\" in *'-C PREROUTING -i br0 -p udp --dport 53 -j DNAT'*) mkdir /tmp/raced 2>/dev/null && { n=0; until sh /tmp/go_on || [ \$n -ge 1000 ]; do usleep 20000; n=\$((n + 1)); done; } ;; esac" "exec $ipt \"\$@\"" > /tmp/bin/iptables
+    printf '%s\n' '#!/bin/sh' "[ \"\$*\" != 'link del awg0' ] || [ ! -f /tmp/late ] || { n=0; until $ipt -C FORWARD $last 2>/dev/null || [ \$n -ge 1000 ]; do usleep 20000; n=\$((n + 1)); done; usleep 300000; }" "exec $ipr \"\$@\"" > /tmp/bin/ip
+    for r in '[ -f /tmp/stopped ]' '[ ! -f /tmp/.awg_dns_ip ]'; do
+        rm -rf /tmp/raced /tmp/stopped /tmp/late; echo "$r" > /tmp/go_on; case "$r" in *stopped*) ;; *) echo > /tmp/late ;; esac
+        $ipr link add awg0 type dummy; $ipr link set awg0 up; chmod +x /tmp/bin/iptables /tmp/bin/ip; router setup_firewall >/dev/null 2>&1
+        n=0; while [ ! -d /tmp/raced ] && [ $n -lt 200 ]; do usleep 50000; n=$((n+1)); done
+        router do_stop user >/dev/null 2>&1; echo > /tmp/stopped; settle
+        is "…while the job is putting the interception up, held until $r" "$([ -d /tmp/raced ] || echo 'NOT HIT, ')$(intercepted) $(iptables -S FORWARD | grep -c 'dport 853\|dport 443')" "0 0"
+        chmod -x /tmp/bin/iptables /tmp/bin/ip; iptables -t nat -F PREROUTING; iptables -F FORWARD; fw_forward
+    done
 }
 
 # a home where everything goes direct and one name is blocked, or was

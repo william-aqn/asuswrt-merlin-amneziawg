@@ -24,7 +24,7 @@ run_case(){ $TEST_SHELL "$TEST_TMP/case.sh" > "$TEST_TMP/result" 2> "$TEST_TMP/e
 # ---------------------------------------------------------------------------------------------
 # 1. MSS для ответов из туннеля: явное значение вместо clamp-to-pmtu, миграция и дренаж.
 # ---------------------------------------------------------------------------------------------
-lib ipt_drain ipt_add_once tun_link_mtu tcpmss_in_values tcpmss_in_recorded tcpmss_in_drain tcpmss_in_assert _heal_tcpmss_in
+lib ipt_wait ipt_drain ipt_add_once tun_link_mtu tcpmss_in_values tcpmss_in_recorded tcpmss_in_drain tcpmss_in_assert _heal_tcpmss_in
 cat > "$TEST_TMP/ipt-mock.sh" <<'EOF'
 # Rule store: one "<table> <chain> <rule tokens>" per line. -C answers like the real thing
 # (0 present, 1 absent) or with SICK's code (a lock blip / a sick binary).
@@ -40,7 +40,8 @@ iptables(){
         -C) if [ -n "${SICK:-}" ]; then return "$SICK"; fi
             grep -qxF -- "$_key" "$STORE" ;;
         -A|-I) echo "$_key" >> "$STORE" ;;
-        -D) grep -qxF -- "$_key" "$STORE" || return 1
+        -D) _l=$(cat "$TEST_TMP/locked" 2>/dev/null); if [ "${_l:-0}" -gt 0 ]; then echo $((_l - 1)) > "$TEST_TMP/locked"; return 4; fi
+            grep -qxF -- "$_key" "$STORE" || return 1
             awk -v k="$_key" '!d && $0 == k { d = 1; next } { print }' "$STORE" > "$STORE.n" && mv "$STORE.n" "$STORE" ;;
     esac
 }
@@ -83,6 +84,12 @@ echo "drained_nolink=$(count "$IN --set-mss 1340") legacy=$(count "$IN --clamp-m
 MTU=1380; SICK=4
 tcpmss_in_assert; echo "sick_first rc=$? rules=$(count "$IN --set-mss 1340") rec=$(rec)"
 tcpmss_in_assert; echo "sick_again rc=$? rules=$(count "$IN --set-mss 1340")"
+# The lock is taken while a teardown is at work: waited for, but not for ever, and not anew for every rule.
+D='-t mangle -D FORWARD -o awg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu'
+{ echo "$OUT"; echo "$OUT"; echo "$OUT"; echo "$IN --set-mss 1000"; } > "$STORE"
+echo 2 > "$TEST_TMP/locked"; ipt_drain $D; echo "lock_twice copies=$(count "$OUT") foreign=$(count "$IN --set-mss 1000")"
+echo "$OUT" >> "$STORE"; echo 999 > "$TEST_TMP/locked"; ipt_drain $D; echo "lock_for_good copies=$(count "$OUT") tries=$((999 - $(cat "$TEST_TMP/locked")))"
+ipt_drain -t mangle -D FORWARD -j ANOTHER; ipt_drain -t mangle -D FORWARD -j ONE_MORE; echo "lock_for_good all_tries=$((999 - $(cat "$TEST_TMP/locked")))"; rm "$TEST_TMP/locked"
 EOF
 run_case mss-assert
 R=$(cat "$TEST_TMP/result")
@@ -94,7 +101,10 @@ assert_has "$R" 'nomtu_legacy=1' 'no link MTU keeps the legacy form'
 assert_has "$R" 'drained_nolink=0 legacy=0' 'drain without a link uses the recorded value'
 assert_has "$R" 'sick_first rc=0 rules=1 rec=1340' 'a sick probe at start does not leave the direction bare'
 assert_has "$R" 'sick_again rc=0 rules=1' 'a sick probe never adds a duplicate'
-echo 'PASS: inbound MSS rule — explicit value, idempotent, migration, foreign clamps, sick probe'
+assert_has "$R" 'lock_twice copies=0 foreign=1' 'a drain waits for the lock'
+assert_has "$R" 'lock_for_good copies=1 tries=5' 'a drain gives up in the end'
+assert_has "$R" 'lock_for_good all_tries=11' 'its patience is for all the rules together'
+echo 'PASS: inbound MSS rule — explicit value, idempotent, migration, foreign clamps, sick probe, a taken lock'
 
 cat > "$TEST_TMP/case.sh" <<'EOF'
 . "$TEST_TMP/lib.sh"

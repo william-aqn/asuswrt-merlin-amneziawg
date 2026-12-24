@@ -50,7 +50,7 @@ del(){ for _i in "$@"; do rm -f "$W/$_i"; done; }
 answers(){ printf '%s\n' "$@" > "$W/answers"; }
 lock(){ mkdir -p "$LOCKDIR"; echo "${1:-$PPID}" > "$LOCKDIR/pid"; }              # somebody else, who is alive
 unlock(){ rm -rf "$LOCKDIR"; }
-fresh(){ del answers odd wd_state; unlock; put chain jump route; UP=1; AT_PROBE=""; AT_WARM=""; AT_SLEEP=""; SLEPT=""; }
+fresh(){ del answers odd wd_state; unlock; put chain jump route; UP=1; DEAD=""; echo started > "$W/gen"; AWG_BIN=true; AT_PROBE=""; AT_WARM=""; AT_SLEEP=""; SLEPT=""; }
 log_msg(){ echo "LOG: $*"; }
 # Time passes only here, and something may happen meanwhile.
 sleep(){ SLEPT="$SLEPT $1"; _c=$AT_SLEEP; AT_SLEEP=""; eval "$_c"; return 0; }
@@ -91,11 +91,13 @@ echo 'PASS: the probe tells a chain that is gone from a probe that failed'
 # 2. Сторож целиком ------------------------------------------------------------------------------
 lib awg_marks_state awg_marks_ok lock_held acquire_lock release_lock do_firewall_restart do_watchdog
 grep -q '/tmp/\.awg_wd_beat' "$TEST_TMP/lib.sh" || fail 'the heartbeat has moved: point this test to its new place'
-sed "s#/tmp/\.awg_#$TEST_TMP/#g" "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"; mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
-grep -q '/tmp/\.awg' "$TEST_TMP/lib.sh" && fail 'a path of the real machine was left in place'
+sed "s#/tmp/\.awg_#$TEST_TMP/#g; s#/tmp/\.\${IFACE}_#$TEST_TMP/#g" "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"; mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
+grep -q '/tmp/\.' "$TEST_TMP/lib.sh" && fail 'a path of the real machine was left in place'
 cat >> "$TEST_TMP/mock.sh" <<'EOF'
 is_running(){ [ $UP = 1 ]; }; iface_exists(){ is_running; }; pidof(){ true; }
-tunnel_alive(){ eval "$AT_PROBE"; return 0; }             # takes seconds on a router
+tunnel_alive(){ eval "$AT_PROBE"; [ -z "$DEAD" ]; }       # takes seconds on a router
+do_stop(){ echo "stop [$1] [$2]"; [ "${3:-$(cat "$W/gen")}" = "$(cat "$W/gen")" ] || return 2; echo stopped > "$W/gen"; AWG_GEN_STOPPED=stopped; UP=0; }
+do_start(){ echo "start [$1]"; UP=1; }; repin_endpoint_route(){ return 1; }; watchdog_hosts(){ echo 8.8.8.8; }; wait_for_pid_exit(){ true; }
 blk_warm(){ eval "$AT_WARM"; return 0; }                  # and so may this
 locked(){ [ -d "$LOCKDIR" ] || echo "WITHOUT THE LOCK:"; }
 cleanup_firewall(){ locked; echo 'taken down'; del chain jump; }; setup_firewall(){ locked; echo 'put up'; put chain jump route; }
@@ -125,6 +127,8 @@ del chain jump; AT_WARM='lock; AT_SLEEP="put chain jump; unlock; answers 4 4"'; 
 del chain jump; AT_WARM='lock; AT_SLEEP=unlock'; round 'the same, but the rules are still missing'
 del chain jump; AT_WARM='answers 4 4 4 4'; round 'and nobody answers under the lock: twice confirmed is enough'
 del chain jump; AT_WARM='UP=0'; round 'somebody presses Stop meanwhile'
+DEAD=1; round 'nothing passes the tunnel'
+DEAD=1; AT_PROBE='UP=0; echo stopped-by-the-user > "$W/gen"'; round 'nothing passes, and somebody presses Stop during the probe'
 EOF
 run_case watchdog
 DET='LOG: Firewall restart detected, re-applying routes and rules'
@@ -207,7 +211,16 @@ $UPS
 $B
 # somebody presses Stop meanwhile
 $(INC 'mangle chain AWG')
-$DET" 'the watchdog'
+$DET
+# nothing passes the tunnel
+LOG: WATCHDOG: tunnel not passing traffic (probed: 8.8.8.8), restarting
+LOG:   awg show: 
+stop [] [watchdog]
+start [stopped]
+# nothing passes, and somebody presses Stop during the probe
+LOG: WATCHDOG: tunnel not passing traffic (probed: 8.8.8.8), restarting
+stop [] [watchdog]
+LOG: WATCHDOG: restart superseded by a newer stop/start — leaving the tunnel as that operation left it" 'the watchdog'
 echo 'PASS: the watchdog puts back what is gone, once, and leaves alone what somebody else is at'
 
 # 3. Скрипт firewall-start и обновление списков --------------------------------------------------
