@@ -1679,8 +1679,8 @@ tcpmss_in_assert(){
 # grow a packet past the largest unpadded one.
 tun_overhead(){
     local _s4 _ip=20
-    # "+ 0": awk reads the number as decimal — shell arithmetic would take 08 for bad octal.
-    _s4=$(awk -F'[ =]+' '$1 == "S4" { print $2 + 0; exit }' "$CONF" 2>/dev/null)
+    # A leading zero makes a number octal, for shell arithmetic and for the awk of the routers alike: it goes.
+    _s4=$(awk -F'[ =]+' '$1 == "S4" { sub(/^0+/, "", $2); print $2 + 0; exit }' "$CONF" 2>/dev/null)
     case "$_s4" in ''|*[!0-9]*) _s4=0 ;; esac
     grep -q '^Endpoint[ =]*\[' "$CONF" 2>/dev/null && _ip=40
     echo $((_ip + 8 + 32 + _s4))
@@ -3032,9 +3032,9 @@ dns_ok(){
 # "can't resolve" for every failure, NXDOMAIN included, so there every failure qualifies) — a
 # dnsmasq restart blip or a dropped query, not "this name has no IPv4": the pre-resolve retries
 # those once at the end instead of counting them as done. (stderr joins the parsed stream for that; error lines never start with
-# Name:/Address, so the address parsing is unaffected.)
+# Name:/Address, so the address parsing is unaffected.) $3 = another server to ask.
 resolve_domain_v4(){
-    nslookup $2 "$1" 127.0.0.1 2>&1 | awk '
+    nslookup $2 "$1" "${3:-127.0.0.1}" 2>&1 | awk '
         /[Cc]onnection refused|[Nn]o servers could be reached|[Tt]imed out|can.t resolve/ { bad = 1 }
         /(^|[[:space:]:])(REFUSED|SERVFAIL)($|[[:space:]])/ { bad = 1 }
         /^Name:/ { seen = 1; next }
@@ -7307,6 +7307,9 @@ _probe_job(){
     _pjobs=$((_pjobs + 1))
 }
 
+# A new wave: what the last one has left behind to be counted goes.
+_probe_new(){ rm -f "${_pd:?}"/*.rc "${_pd:?}"/*.pid 2>/dev/null; _pjobs=0; }
+
 # Wait until every job started since the last call has written its .rc, at most $1 seconds
 # (there is no `timeout` applet on Merlin: each tool carries its own time limit, this is the
 # backstop for one that ignores it — a hostname probe stuck in the resolver). Stragglers'
@@ -7618,19 +7621,97 @@ _diag_rule_state(){
     case $? in 0) echo present ;; 1) echo ABSENT ;; *) echo '? (probe failed)' ;; esac
 }
 
+# A lookup of the report. The classic nslookup (the one that knows no options) asks for the reverse name of every
+# address it has got, and prints nothing before that is over: 20 s when the DNS server keeps silent about reverse
+# names, although the address has long been there. So three tries of a second for each question; where the libc does
+# not know the variable (uClibc), such a lookup proves nothing when it had to be cut off. The others ask one thing
+# only and give up after 5 s (LEDE) or 15 s (BIND): there it means that nobody has answered.
+_ask_v4(){ export RES_OPTIONS='timeout:1 attempts:3'; resolve_domain_v4 "$@"; }
+
+# Sites that go PAST the tunnel, the other half of what a Geo device does. Their names are asked at the same
+# DNS server as all the others, and with "DNS via tunnel" on that is the one of the VPN. Field 1.5.34: every
+# probe through the tunnel was fine, and Russian sites opened on one exit of five. So four of them, each with
+# DNS servers of an operator of its own, the way a device at home gets to them: the answer of the router's DNS,
+# then a connection to that address past the tunnel. Where that fails, the address the DNS server on the WAN
+# has for the name is tried as well: if that one opens, the DNS server is to blame and nothing else.
+# Jobs in the scratch directory of diag_tunnel_probes: own-<name> / wan-<name> = what the two DNS servers say
+# (started by _direct_ask, together with the lookups of the Geo domains), go-<name> / alt-<name> = the connections.
+_direct_ip(){ head -n 1 "$_pd/$1.out" 2>/dev/null | grep '^[0-9][0-9.]*$'; }      # the first address, or rc 1
+_direct_go(){ _probe_job "$1" curl -s -o /dev/null -w '%{http_code}' --resolve "$2:443:$3" --connect-timeout 3 --max-time 4 "https://$2/"; }
+_direct_kept(){ local _f; for _f in "$_pd/$1"-*.rc; do [ ! -e "$_f" ] || mv "$_f" "${_f%.rc}.res"; done; _probe_new; }      # this wave is over
+_direct_ok(){ [ "$(cat "$_pd/$1.res" 2>/dev/null)" = 0 ]; }
+_direct_ask(){
+    local _q
+    _direct_names="ya.ru dzen.ru e1.ru kontur.ru"
+    _direct_wan=$(sed -n -e 's/^server=\([0-9.]*\)$/\1/p' -e 's/^nameserver *\([0-9.]*\)$/\1/p' /tmp/resolv.dnsmasq /tmp/resolv.conf 2>/dev/null | head -n 1)
+    for _q in $_direct_names; do
+        _probe_job "own-$_q" _ask_v4 "$_q" "$_nsq"
+        if [ -n "$_direct_wan" ]; then _probe_job "wan-$_q" _ask_v4 "$_q" "$_nsq" "$_direct_wan"; fi
+    done
+}
+diag_direct_sites(){
+    local _q _ip _alt _id _s _in _dns=0 _ended=""
+    echo "  sites past the tunnel (the router's DNS answer, then a connection to it over the WAN):"
+    if [ -f "$TUNNEL_DNS_FLAG" ]; then
+        echo "    names are asked at : $(tunnel_dns_ips), through the tunnel (\"DNS via tunnel\" is on: every name of every device)"
+    else
+        echo "    names are asked at : the firmware's DNS servers (${_direct_wan:-?} …)"
+    fi
+    for _q in $_direct_names; do [ -z "$_nsq" ] && [ ! -e "$_pd/own-$_q.rc" ] || _ended="$_ended $_q "; done
+    _probe_new
+    for _q in $_direct_names; do _ip=$(_direct_ip "own-$_q") && _direct_go "go-$_q" "$_q" "$_ip"; done
+    [ $_pjobs = 0 ] || _probe_wait 5
+    _direct_kept go
+    for _q in $_direct_names; do
+        _direct_ok "go-$_q" && continue
+        _alt=$(_direct_ip "wan-$_q") && [ "$_alt" != "$(_direct_ip "own-$_q")" ] && _direct_go "alt-$_q" "$_q" "$_alt"
+    done
+    [ $_pjobs = 0 ] || _probe_wait 5
+    _direct_kept alt
+    for _q in $_direct_names; do
+        _ip=$(_direct_ip "own-$_q"); _alt=$(_direct_ip "wan-$_q"); _in=""
+        if [ -n "$_ip" ]; then
+            for _id in $(geo_ids); do
+                [ "$_id" = 1 ] && _s=vpn_geo || _s="vpn_geo_$_id"
+                case "$(analyze_verdict "$_s" "$_ip")" in geo|vpn) _in="$_in $_id" ;; esac
+            done
+        fi
+        if _direct_ok "go-$_q"; then _s="opens (http $(cat "$_pd/go-$_q.out" 2>/dev/null))"
+        elif [ -n "$_ip" ]; then _s=$(_curl_rc "$(cat "$_pd/go-$_q.res" 2>/dev/null)")
+        elif [ "${_ended#* $_q }" != "$_ended" ]; then _s="NO ADDRESS"
+        else _s="the lookup did not end in time, which proves nothing"; fi
+        if ! _direct_ok "go-$_q" && [ -n "$_alt" ] && [ "$_alt" != "$_ip" ]; then
+            if _direct_ok "alt-$_q"; then
+                _s="$_s; the DNS server on the WAN says $_alt, and that opens"
+                case "$_ip$_ended" in [0-9]*|*" $_q "*) _dns=$((_dns + 1)) ;; esac
+            else _s="$_s; the DNS server on the WAN says $_alt, which does not open either"; fi
+        fi
+        echo "    $_q${_ip:+ -> $_ip} : $_s${_in:+ [Geo policy$_in sends this address into the VPN]}"
+    done
+    [ $_dns -ge 2 ] || return 0
+    _s="gave no usable address for $_dns of 4 sites that go past the tunnel"
+    if [ "$1" = mute ]; then _s="had an answer for none of the names, not even for the Geo domains"; fi
+    if [ -f "$TUNNEL_DNS_FLAG" ]; then
+        _direct_note="the DNS servers of the VPN ($(tunnel_dns_ips)) $_s, the DNS server on the WAN did. \"DNS via tunnel\" is on, so such sites open on no device that asks the router. Switch it off, press Apply, then Stop and Start; or use another exit of the VPN."
+    else
+        _direct_note="the router's DNS $_s, the DNS server on the WAN did (AdGuard Home, or DNS servers of your own in between?)."
+    fi
+    return 0
+}
+
 # Live tests through the tunnel, router-originated and bound to the tunnel address (the
 # prio-100 "from <tunnel ip>" rule routes them, exactly like the update/geo downloads and
 # the health check's HTTPS probe). Run in waves: at most four curl at once (RAM on 256 MB
 # boxes), every tool under its own time limit plus _probe_wait's backstop, and the bulk wave
-# only when something got through before it — a dead tunnel with a dead resolver costs about
-# a quarter of a minute, a healthy one a few seconds. The report must stay inside the page's
+# only when something got through before it — a dead tunnel with a dead resolver costs less
+# than half a minute, a healthy one a few seconds. The report must stay inside the page's
 # wait (70 s; a tab opened before 1.5.30 still waits 45) — keep every limit here tight. (The
 # web collection runs detached from its service event, see do_diag_publish, so these seconds
 # no longer hold rc.)
 diag_tunnel_probes(){
     local _addr _hosts _h _n _k _mtu _big _pd _pjobs _cw _curl=0 _dom _q _ln _sets _s _ip _side _bulk
     local _p_icmp_ok=0 _p_icmp_fail=0 _p_tcp_ok=0 _p_tcp_conn=0 _p_tls_stall=0 _p_dns_fail=0 _p_cert_fail=0
-    local _p_big_fail=0 _p_bulk_ok=0 _p_bulk_slow=0 _p_bulk_stall=0 _p_wan_ok=0
+    local _p_big_fail=0 _p_bulk_ok=0 _p_bulk_slow=0 _p_bulk_stall=0 _p_wan_ok=0 _direct_note="" _direct_names="" _direct_wan="" _mute="" _nsq="-querytype=A"
     echo "--- live probes THROUGH the tunnel (from the router; every line is one real test) ---"
     if ! is_running; then
         echo "  (tunnel not running — nothing to probe)"
@@ -7672,7 +7753,9 @@ diag_tunnel_probes(){
             _probe_job "tcp$_n" curl -k -s -o /dev/null -w "$_cw" --interface "$_addr" --connect-timeout 3 --max-time 5 "https://$_h"
         fi
     done
+    _probe_job nskind nslookup $_nsq localhost 127.0.0.1      # the classic applet refuses the option with its usage
     _probe_wait 7
+    if grep -qi 'usage:' "$_pd/nskind.out" 2>/dev/null; then _nsq=""; fi
     _n=0
     for _h in $_hosts; do
         _n=$((_n + 1))
@@ -7695,7 +7778,7 @@ diag_tunnel_probes(){
 
         # Wave 2: two well-known names (router DNS + TLS + a real HTTP answer) through the
         # tunnel, and one straight out of the WAN as the "is the internet there at all" baseline.
-        rm -f "$_pd"/*.rc "$_pd"/*.pid 2>/dev/null; _pjobs=0
+        _probe_new
         _probe_job web1 curl -s -o /dev/null -w "$_cw" --interface "$_addr" --connect-timeout 3 --max-time 5 https://www.gstatic.com/generate_204
         _probe_job web2 curl -s -o /dev/null -w "$_cw" --interface "$_addr" --connect-timeout 3 --max-time 5 https://www.cloudflare.com/cdn-cgi/trace
         _probe_job wan1 curl -s -o /dev/null -w "$_cw" --connect-timeout 3 --max-time 5 https://www.gstatic.com/generate_204
@@ -7707,7 +7790,7 @@ diag_tunnel_probes(){
         # Wave 3: sustained full-size packets in each direction — what a handshake, a ping
         # and a 204 never exercise. Only when something got through above.
         if [ "$_p_tcp_ok" -gt 0 ]; then
-            rm -f "$_pd"/*.rc "$_pd"/*.pid 2>/dev/null; _pjobs=0
+            _probe_new
             dd if=/dev/zero of="$_pd/up.bin" bs=1024 count=256 2>/dev/null
             _probe_job down curl -s -o /dev/null -w "$_cw" --interface "$_addr" --connect-timeout 3 --max-time 7 'https://speed.cloudflare.com/__down?bytes=1048576'
             if [ -s "$_pd/up.bin" ]; then
@@ -7727,31 +7810,35 @@ diag_tunnel_probes(){
     # cover through the router's own DNS and look its address up in the rule's set(s).
     # dnsmasq feeds a set only from UPSTREAM answers, so a miss on a name it had cached can
     # be a false alarm — a miss on all of them is not. Lookups run as jobs: a dead resolver
-    # must not hold the report for a timeout per name.
+    # must not hold the report for a timeout per name. Those of the sites past the tunnel, which
+    # come next in the report, run along with them.
+    _probe_new
+    if [ "$_curl" = 1 ]; then _direct_ask; fi
     if [ -f "$DNSMASQ_AWG_CONF" ] && grep -q '^ipset=' "$DNSMASQ_AWG_CONF" 2>/dev/null; then
         echo "  geo domain -> ipset (the router's own DNS answer, looked up in the rule's set):"
-        rm -f "$_pd"/*.rc "$_pd"/*.pid 2>/dev/null; _pjobs=0; _n=0
+        _n=0
         for _dom in youtube.com:www.youtube.com googlevideo.com:redirector.googlevideo.com instagram.com:www.instagram.com whatsapp.net:g.whatsapp.net whatsapp.com:www.whatsapp.com discord.com:discord.com netflix.com:www.netflix.com facebook.com:www.facebook.com x.com:x.com telegram.org:web.telegram.org rutracker.org:rutracker.org linkedin.com:www.linkedin.com spotify.com:open.spotify.com chatgpt.com:chatgpt.com; do
             _q=${_dom#*:}; _dom=${_dom%%:*}
             _ln=$(grep -F "/$_dom/" "$DNSMASQ_AWG_CONF" 2>/dev/null | grep -m 1 '^ipset=') || continue
             _n=$((_n + 1))
             printf '%s\n%s\n%s\n' "$_q" "$_dom" "${_ln##*/}" > "$_pd/dns$_n.q"
-            _probe_job "dns$_n" resolve_domain_v4 "$_q"
+            _probe_job "dns$_n" _ask_v4 "$_q" "$_nsq"
             [ "$_n" -ge 3 ] && break
         done
         if [ "$_n" = 0 ]; then
             echo "    (none of the well-known names is among the loaded domain rules — not checked)"
         else
-            _probe_wait 5
-            _k=1
+            _probe_wait 6
+            _k=1; _mute=mute
             while [ "$_k" -le "$_n" ]; do
                 _q=""; _dom=""; _sets=""
                 { read -r _q; read -r _dom; read -r _sets; } < "$_pd/dns$_k.q" 2>/dev/null
                 _ip=$(head -n 1 "$_pd/dns$_k.out" 2>/dev/null)
                 case "$_ip" in
                     ''|*[!0-9.]*)
-                        echo "    $_q : no IPv4 answer from the router DNS$([ -e "$_pd/dns$_k.rc" ] || echo ' (the lookup did not finish in 5 s)')" ;;
-                    *)  for _s in $(printf '%s' "$_sets" | tr ',' ' '); do
+                        echo "    $_q : no IPv4 answer from the router DNS$([ -e "$_pd/dns$_k.rc" ] || echo ' (the lookup did not finish in 6 s)')" ;;
+                    *)  _mute=""
+                        for _s in $(printf '%s' "$_sets" | tr ',' ' '); do
                             case "$_s" in ''|*[!A-Za-z0-9_.:-]*) continue ;; esac
                             if ipset test "$_s" "$_ip" >/dev/null 2>&1; then
                                 echo "    $_q -> $_ip : in $_s"
@@ -7764,6 +7851,10 @@ diag_tunnel_probes(){
             done
         fi
     fi
+    if [ "$_curl" = 1 ]; then
+        [ -n "$_n" ] && [ "$_n" != 0 ] || _probe_wait 6      # no Geo domains whose lookups would have been waited for
+        diag_direct_sites $_mute
+    fi
     rm -rf "$_pd" 2>/dev/null
 
     # Things on the ROUTER that make the by-name probes meaningless — said first, so the
@@ -7775,6 +7866,7 @@ diag_tunnel_probes(){
         echo "  NOTE: server certificates were not accepted (curl 60) — almost always a router clock that never synced (check the date at the top of this report). The verified HTTPS probes could not run and say nothing about the tunnel."
     fi
     _side="If a LAN device still fails, look on its side of the router: its policy, its DNS (DoH/DoT past the router), IPv6, a DPI-bypass tool or a firewall on the device — a geo device also has a row in the marked-packets list above."
+    if [ -n "$_direct_note" ]; then echo "  NOTE: $_direct_note"; _side="Sites that do not open although they go past the tunnel: see the NOTE on DNS above."; fi
     if [ $((_p_bulk_ok + _p_bulk_slow)) -gt 0 ]; then _bulk=" and bulk traffic"; else _bulk=" (the bulk transfer could not be completed — see its lines)"; fi
 
     # One line a human can act on. Conservative: it names what the probes above showed and
@@ -8100,7 +8192,8 @@ do_diag(){
                 if (++shown > 120) { more++; return }   # capped HERE, so the glued note below always prints
                 if (k ~ /^awg_(pf[0-9]+_)?iface_p1/ || k ~ /^awg_(pf[0-9]+_)?peer_p2/ || k ~ /^awg_(pf[0-9]+_)?hpk/ || k ~ /priv/ || k ~ /psk/ || k ~ /preshar/ || k ~ /secret/) { print k " <redacted>"; return }
                 v = (index(r, " ") ? substr(r, index(r, " ") + 1) : "")
-                if (length(v) > 160) v = substr(v, 1, 48) "...(" length(v) " chars)"
+                # (the categories stay whole: which site goes where cannot be told without them)
+                if (length(v) > 160 && k !~ /v2fly/) v = substr(v, 1, 48) "...(" length(v) " chars)"
                 print k " " v
             }
             { r = $0
@@ -8146,6 +8239,9 @@ do_diag(){
         _ds=$(geo_ipset "$_dgid")
         _di=$(ipset list "$_ds" -t 2>/dev/null | grep -E 'Number of entries|Size in memory' | tr '\n' ';' | tr -s ' ')
         echo "  policy $_dgid ($_ds): ${_di:-(missing)}"
+        _ds=$(geo_exc_ipset "$_dgid")
+        _di=$(ipset list "$_ds" -t 2>/dev/null | awk '/Number of entries/ { print $NF }')
+        [ -z "$_di" ] || echo "    its exclusions ($_ds): $_di entries"
     done
     # DNS-learned entries parked by the last stop for the next start (geodyn_stash_save).
     if [ -s "$GEODYN_STASH" ]; then
@@ -8174,9 +8270,11 @@ do_diag(){
     echo "--- system log: awg / tun / OOM / segfault (filtered) ---"
     { cat /tmp/syslog.log-1 /tmp/syslog.log; } 2>/dev/null | grep -iE 'amneziawg|awg0| awg |wireguard|tun[0-9 ]|out of memory|oom-killer|segfault|illegal instruction|traps:' | tail -50 | sed 's/^/  /'
     echo "--- system log (/tmp/syslog.log, last 60 lines) ---"
-    tail_clip /tmp/syslog.log 60
+    # (Broadcom's wireless driver logs a "random key value" when it sets up an encrypted network. Nobody has to
+    # find out what it is good for: this report gets posted in chats.)
+    tail_clip /tmp/syslog.log 60 | sed 's/\(random key value\).*/\1: <redacted>/'
     echo "--- dmesg (kernel ring, last 60 lines) ---"
-    dmesg 2>/dev/null | tail -60 | sed 's/^/  /' || echo "  (dmesg unavailable)"
+    dmesg 2>/dev/null | tail -60 | sed 's/^/  /; s/\(random key value\).*/\1: <redacted>/' || echo "  (dmesg unavailable)"
     echo "================================================="
 }
 
@@ -10425,13 +10523,18 @@ analyze_flows(){
         }'
 }
 
-# Emit "domain<TAB>ip1,ip2,…<TAB>nx|-" for each domain the DEVICE asked to resolve (the request intent,
+# Emit "domain<TAB>ip1,ip2,…<TAB>state" for each domain the DEVICE asked to resolve (the request intent,
 # captured before/at resolution from the dnsmasq query log). Domains are taken from query[*]
 # lines whose "from" is the device (any record type, so AAAA/HTTPS-only domains still show), and
 # the resolved IPv4s are correlated by the dnsmasq query id (so a CNAME chain's final A records
 # attach to the original domain). The IP list is "-" until the name resolves (never empty: `read` takes
-# two tabs in a row for one). "nx" = dnsmasq's own config denied the name — our block lists, or
-# somebody else's rule. log-queries=extra prints
+# two tabs in a row for one). The state: "nx" = dnsmasq's own config denied the name — our block lists, or
+# somebody else's rule ("nxo": and nobody asked for its IPv4 address); "none" = asked for it, there is none;
+# "wait" = asked, and the DNS server behind the router has not come up with anything (a refusal counts as
+# that: dnsmasq may have another server to ask); "-" = the rest. When two devices ask for the same name at
+# the same moment, dnsmasq asks once, tells both, and logs the answer under the first question only: the
+# second has "query is duplicate", and what is known about the name then comes from the first.
+# log-queries=extra prints
 # "<ts> dnsmasq[pid]: <id> <client>/<port> query[T] <domain> from <client>",
 # "… <id> … reply|cached <name> is <ipv4>" and "… <id> … config <name> is NXDOMAIN".
 analyze_dns_queries(){
@@ -10443,18 +10546,25 @@ analyze_dns_queries(){
             for(i=1;i<=NF;i++){ if($i ~ /^dnsmasq\[/){ id=$(i+1); break } }
             if(id==""){ next }
             q=""; req="";
-            for(i=1;i<=NF;i++){ if($i ~ /^query\[/) q=$(i+1); if($i=="from") req=$(i+1); }
+            for(i=1;i<=NF;i++){ if($i ~ /^query\[/){ q=$(i+1); t=$i }; if($i=="from") req=$(i+1); }
             gsub(/[^A-Za-z0-9._-]/,"",q);
-            if(q!="" && req==ip){ d[id]=q; if(!(q in seen)){ seen[q]=1; ord[++n]=q } }
+            if(q!="") D[id]=(t=="query[A]") ? q : "";
+            if(q!="" && req==ip){ d[id]=q; v4[id]=(t=="query[A]"); if(v4[id]) asked[q]=1; if(!(q in seen)){ seen[q]=1; ord[++n]=q } }
+            if((id in D) && D[id]!="" && $(NF-1)=="is"){
+                if($NF ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/){ if(index(all[D[id]] ",", "," $NF ",")==0) all[D[id]] = all[D[id]] "," $NF }
+                else if($NF ~ /^(NXDOMAIN|NODATA)/) nall[D[id]]=1;
+            }
             if(!(id in d)) next;
+            if($NF=="duplicate") dup[d[id]]=1;
             for(i=1;i<NF;i++){
                 if(($i=="reply"||$i=="cached") && $(i+2)=="is" && $(i+3) ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/){
                     q=d[id]; if(index(ips[q] ",", "," $(i+3) ",")==0) ips[q] = ips[q] "," $(i+3);
                 }
                 if($i=="config" && $(i+2)=="is" && $(i+3)=="NXDOMAIN") nx[d[id]]=1;
+                if(v4[id] && $(i+2)=="is" && $(i+3) ~ /^(NXDOMAIN|NODATA)/) none[d[id]]=1;
             }
         }
-        END{ for(k=1;k<=n;k++){ q=ord[k]; s=ips[q]; sub(/^,/,"",s); print q"\t"(s==""?"-":s)"\t"((q in nx)?"nx":"-") } }
+        END{ for(k=1;k<=n;k++){ q=ord[k]; s=ips[q]; if(s=="" && (q in dup)){ s=all[q]; if(q in nall) none[q]=1 }; sub(/^,/,"",s); print q"\t"(s==""?"-":s)"\t"((q in nx)?((q in asked)?"nx":"nxo"):(s!=""||!(q in asked))?"-":(q in none)?"none":"wait") } }
     ' "$ANALYZE_DNS_LOG"
 }
 
@@ -10485,20 +10595,28 @@ analyze_loop(){
         analyze_build_map
         # --- DNS-request rows: domains the device is TRYING to reach (the intent), captured at
         # query time. Verdict from the resolved IPv4(s): vpn_geo -> geo if any is in the set, else
-        # direct; vpn_all -> vpn; direct -> direct. For vpn_geo we DEFER a domain (don't mark it
-        # seen) until it has resolved, so its verdict is real rather than a transient "unknown".
+        # direct; vpn_all -> vpn; direct -> direct. We DEFER a domain (don't mark it seen) until it
+        # has resolved, so its verdict is real rather than a transient "unknown". noaddr: there is no
+        # address. nodns: DNS has not answered for four rounds. Such a site opens neither way: worth a
+        # row: until 1.5.34 a Geo device had none, as if nothing was wrong (field 1.5.34: Russian sites
+        # did not open, and the analysis had nothing to say about it). It stays unseen as "dns:", so
+        # that an answer that comes after all still gets its own row.
         # block, for any policy: the name is on our block lists (one pass over the conf for all the
-        # names denied since the last round), or not one of its addresses may be reached. The name Firefox
-        # asks to find out whether somebody filters here (blk_names) is no site: it is left out. ---
-        analyze_dns_queries "$ip" | awk -F'\t' -v s="$ANALYZE_SEEN" '
-            BEGIN { while ((getline l < s) > 0) S[l] = 1 }
-            !(("dns:" $1) in S) && $1 != "use-application-dns.net"' > "$ANALYZE_MAP.q"
-        awk -F'\t' '$3 == "nx" { print $1 }' "$ANALYZE_MAP.q" > "$ANALYZE_MAP.n"
+        # names denied since the last round), or not one of its addresses may be reached. The names
+        # browsers and Apple devices ask to find out whether somebody filters here are no sites (blk_names
+        # or the firmware itself denies them): they are left out. ---
+        analyze_dns_queries "$ip" | awk -F'\t' -v s="$ANALYZE_SEEN" -v w="$ANALYZE_MAP.w" '
+            BEGIN { while ((getline l < s) > 0) S[l] = 1; while ((getline l < w) > 0) { split(l, x, " "); W[x[1]] = x[2] }; close(w); printf "" > w }
+            (("dns:" $1) in S) || $1 ~ /^(use-application-dns[.]net|_dns[.]resolver[.]arpa|mask(-h2)?[.]icloud[.]com)$/ { next }
+            $3 == "wait" { if (W[$1] + 0 < 4) print $1, W[$1] + 1 > w; else $3 = "mute" }
+            ($3 == "none" || $3 == "nx" || $3 == "mute") && (("none:" $1) in S) { next }
+            { print $1 "\t" $2 "\t" $3 }' > "$ANALYZE_MAP.q"
+        awk -F'\t' '$3 ~ /^nx/ { print $1 }' "$ANALYZE_MAP.q" > "$ANALYZE_MAP.n"
         blk_covers "$ANALYZE_MAP.n" > "$ANALYZE_MAP.b"
         while IFS="$(printf '\t')" read -r dom ipscsv nx; do
             [ "$ipscsv" = - ] && ipscsv=""
-            verdict=""
-            if [ "$nx" = nx ] && awk -F'\t' -v d="$dom" '$1 == d { f = 1; exit } END { exit !f }' "$ANALYZE_MAP.b"; then
+            verdict=""; key="dns:$dom"
+            if [ "${nx#nx}" != "$nx" ] && awk -F'\t' -v d="$dom" '$1 == d { f = 1; exit } END { exit !f }' "$ANALYZE_MAP.b"; then
                 verdict="block"
             elif [ -n "$ipscsv" ]; then
                 # Per resolved IP, the mode/exclusion/default-aware verdict; first non-direct wins.
@@ -10511,12 +10629,15 @@ analyze_loop(){
                     esac
                 done
             else
-                case "$policy" in
-                    vpn_geo|vpn_geo_*) continue ;;   # geo: not resolved yet — retry
-                    vpn_all)           verdict="vpn" ;;
+                case "$nx/$policy" in
+                    wait/*)     continue ;;           # not resolved yet — retry
+                    mute/*)     verdict="nodns"; key="none:$dom" ;;
+                    nx/*|none/*) verdict="noaddr"; key="none:$dom" ;;
+                    */vpn_geo*) continue ;;           # nobody asked for its IPv4 address
+                    */vpn_all)  verdict="vpn" ;;
                 esac
             fi
-            echo "dns:$dom" >> "$ANALYZE_SEEN"
+            echo "$key" >> "$ANALYZE_SEEN"
             echo "{\"t\":\"$(date '+%H:%M:%S')\",\"name\":\"$dom\",\"ip\":\"${ipscsv%%,*}\",\"ips\":\"$ipscsv\",\"proto\":\"dns\",\"port\":\"\",\"verdict\":\"${verdict:-direct}\"}" >> "$ANALYZE_ENTRIES"
         done < "$ANALYZE_MAP.q"
         while read -r proto dst dport nat; do
@@ -10544,7 +10665,7 @@ analyze_loop(){
     rm -f "$ANALYZE_FLAG"
     analyze_write "$ip" "$policy" false "$started"
     analyze_dns_log_off
-    rm -f "$ANALYZE_PID" "$ANALYZE_MAP".[qnbf]
+    rm -f "$ANALYZE_PID" "$ANALYZE_MAP".[qnbfw]
 }
 
 # Start a capture for the device IP in the awg_analyze_device setting. Returns immediately
@@ -10578,7 +10699,7 @@ do_analyze_stop(){
     rm -f "$ANALYZE_FLAG"
     pid=$(cat "$ANALYZE_PID" 2>/dev/null)
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
-    rm -f "$ANALYZE_PID" "$ANALYZE_SEEN" "$ANALYZE_MAP" "$ANALYZE_MAP".[qnbf]
+    rm -f "$ANALYZE_PID" "$ANALYZE_SEEN" "$ANALYZE_MAP" "$ANALYZE_MAP".[qnbfw]
     analyze_dns_log_off
     ip=$(get_setting awg_analyze_device); ip=$(printf '%s' "$ip" | tr -cd '0-9.')
     pol=$(analyze_device_policy "$ip")

@@ -305,6 +305,27 @@ test('what the router says about blocking, next to the title', () => {
     b.c.custom_settings = {}; assert.equal(say({ running: true, blk: {} }), '');
 });
 
+test('analysis: the last word of the capture before does not end the one just started', () => {
+    const els = {}, el = id => els[id] ??= { id, style: {}, value: '', innerHTML: '', textContent: '' };
+    let now = 1e6;
+    const c = { AWG_LANG: 'en', awgAnalyzeIp: '192.168.1.20', awgAnalyzeSel: {}, awgAnalyzeActive: false, awgAnalyzeTimer: null, Date: { now: () => now },
+        document: { getElementById: el }, clearInterval() {}, awgPolicyLabel: p => p, awgOwnerCell: () => '', awgAnalyzeSyncSelAll() {}, awgOwnerResolveVisible() {} };
+    vm.createContext(c);
+    vm.runInContext([dictionary, page.match(/^var awgAnalyzeOld = .*$/m)[0], ...['T', 'escHtml', 'awgVerdictInfo', 'awgAnalyzeShowEmpty', 'awgAnalyzeSetToggle', 'awgAnalyzeRender'].map(fn)].join('\n'), c);
+    const says = (active, started, ...names) => c.awgAnalyzeRender({ device: '192.168.1.20', policy: 'vpn_geo', active, started, entries: names.map(name => ({ name, proto: 'dns', verdict: 'nodns' })) });
+    const start = () => { c.awgAnalyzeActive = true; c.awgAnalyzeWait = now; el('awg_analyze_rows').innerHTML = ''; };      // what onSubmit does
+    const on = () => c.awgAnalyzeActive, rows = () => el('awg_analyze_rows').innerHTML;
+    start(); says(true, 100, 'one.com'); assert.ok(on() && /one\.com/.test(rows()) && /No DNS answer/.test(rows()));
+    says(false, 100, 'one.com'); assert.ok(!on(), 'it ends when its own time is up');
+    start(); now += 700; says(false, 100, 'one.com'); assert.ok(on() && rows() === '', 'the old file: neither its end nor its rows');
+    now += 1500; says(true, 100, 'one.com'); assert.ok(on() && rows() === '', 'a Stop the router has not come to yet');
+    now += 1500; says(false, 0); assert.ok(on(), 'the start itself clears the old one first');
+    now += 1500; says(true, 200, 'two.com'); assert.ok(on() && /two\.com/.test(rows()));
+    now += 1500; says(false, 200, 'two.com'); assert.ok(!on());
+    start(); now += 31000; says(false, 200, 'two.com'); assert.ok(!on(), 'the router never came to it: no waiting for ever');
+    start(); c.awgAnalyzeRender({ active: false, device: '', policy: '', started: 0, entries: [], error: 'bad_ip' }); assert.ok(!on(), 'refused');
+});
+
 test('both languages have the same texts, with the same places for values, and every text in use exists', () => {
     const c = { }; vm.createContext(c); vm.runInContext(dictionary, c);
     const { en, ru } = c.AWG_I18N, holes = s => (s.match(/\{\d+\}/g) || []).sort().join();

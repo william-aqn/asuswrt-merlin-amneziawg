@@ -783,7 +783,7 @@ cat > "$TEST_TMP/case.sh" <<'EOF'
 fresh
 for v in FLAG ENTRIES SEEN MAP DNS_LOG PID; do eval "ANALYZE_$v=\$TEST_TMP/an.$v"; : > "$TEST_TMP/an.$v"; done
 ANALYZE_MAX_SECONDS=600; ANALYZE_MAX_ENTRIES=200; : > "$TEST_TMP/conntrack"
-get_router_ip(){ echo 192.168.1.1; }; tun_ip4(){ :; }; analyze_write(){ :; }; analyze_dns_log_off(){ :; }; sleep(){ rm -f "$ANALYZE_FLAG"; }; date(){ [ "$1" = +%s ] && echo 1000 || echo 12:00:00; }
+get_router_ip(){ echo 192.168.1.1; }; tun_ip4(){ :; }; analyze_write(){ :; }; analyze_dns_log_off(){ :; }; sleep(){ N=$((N - 1)); [ $N -gt 0 ] || rm -f "$ANALYZE_FLAG"; }; date(){ [ "$1" = +%s ] && echo 1000 || echo 12:00:00; }
 geo_policy_of_ref(){ echo 1; }; geo_ipset(){ echo G; }; geo_exc_ipset(){ echo X; }; geo_mode(){ echo vpn; }
 ipset(){ case "$2 $3" in 'awg_blk 5.5.5.5'|'G 192.0.2.80') return 0 ;; esac; return 1; }
 touch "$BLK_ON"
@@ -800,12 +800,21 @@ q 8 'query[A] half.example from 192.168.1.20'; q 8 'reply half.example is 5.5.5.
 q 9 'query[A] other.example from 192.168.1.33'; q 9 'reply other.example is 192.0.2.33'
 q 10 'query[A] wait.example from 192.168.1.20'
 q 11 'query[A] a<b"c\.example from 192.168.1.20'; q 11 'reply a<b"c\.example is 192.0.2.11'
+q 23 'query[A] both.example from 192.168.1.33'; q 23 'forwarded both.example to 9.9.9.9#53'; q 24 'query[A] both.example from 192.168.1.20'; q 24 'reply query is duplicate'; q 23 'reply both.example is <CNAME>'; q 23 'reply both.cdn.example is 192.0.2.61'      # two devices at the same moment: one answer in the log
+q 25 'query[A] neither.example from 192.168.1.33'; q 26 'query[A] neither.example from 192.168.1.20'; q 26 'reply query is duplicate'; q 25 'reply neither.example is NXDOMAIN'
 q 12 'query[A] use-application-dns.net from 192.168.1.20'; q 12 'config use-application-dns.net is NXDOMAIN'      # Firefox asks whether somebody filters here: no site
+q 14 'query[A] gone.example from 192.168.1.20'; q 14 'forwarded gone.example to 9.9.9.9'; q 14 'reply gone.example is NXDOMAIN'
+q 15 'query[HTTPS] six.example from 192.168.1.20'; q 15 'reply six.example is NODATA'; q 16 'query[AAAA] six.example from 192.168.1.20'; q 16 'reply six.example is NODATA-IPv6'
+q 17 'query[A] refuses.example from 192.168.1.20'; q 17 'reply error is SERVFAIL'
+q 19 'query[A] mask.icloud.com from 192.168.1.20'; q 19 'config mask.icloud.com is NXDOMAIN'; q 20 'query[type=64] _dns.resolver.arpa from 192.168.1.20'; q 20 'config _dns.resolver.arpa is NXDOMAIN'      # …and Apple's: the firmware's own answer
+q 21 'query[HTTPS] w.ads.com from 192.168.1.20'; q 21 'config w.ads.com is NXDOMAIN'; q 22 'query[HTTPS] h.lan from 192.168.1.20'; q 22 'config h.lan is NXDOMAIN'      # nobody asked for an address
 echo 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.20 dst=192.0.2.70 sport=5 dport=443 src=192.0.2.70 dst=203.0.113.2 sport=443 dport=5 [ASSURED] mark=0 use=2' > "$TEST_TMP/conntrack"
-round(){ : > "$ANALYZE_FLAG"; analyze_loop 192.168.1.20 "$1" 1000; cat "$ANALYZE_ENTRIES"; : > "$ANALYZE_ENTRIES"; }
+round(){ N=${2:-1}; : > "$ANALYZE_FLAG"; analyze_loop 192.168.1.20 "$1" 1000; cat "$ANALYZE_ENTRIES"; : > "$ANALYZE_ENTRIES"; }
 echo '# a Geo device'; round vpn_geo
 q 10 'reply wait.example is 192.0.2.80'
 echo '# the next round'; round vpn_geo
+echo '# four rounds: one name is still without an answer'; round vpn_geo 4; echo '# five: that is said, and once is enough'; round vpn_geo 12
+echo '# it answers after all'; q 18 'query[A] refuses.example from 192.168.1.20'; q 18 'reply refuses.example is 192.0.2.60'; round vpn_geo
 echo '# a direct one'; : > "$ANALYZE_SEEN"; round direct | sed 's/.*"name":"\([^"]*\)".*"verdict":"\([^"]*\)".*/\1 \2/'
 echo '# asked and connected in the middle of a round: its row waits for the next one, for that one knows the name'
 blk_covers(){ [ -f "$TEST_TMP/late" ] || { q 13 'query[A] late.example from 192.168.1.20'; q 13 'reply late.example is 192.0.2.90'; sed 's/192.0.2.70/192.0.2.90/g' "$TEST_TMP/conntrack" > "$TEST_TMP/late"; cat "$TEST_TMP/late" > "$TEST_TMP/conntrack"; }; }
@@ -817,30 +826,47 @@ assert_eq "$(cat "$TEST_TMP/result")" '# a Geo device
 {"t":"12:00:00","name":"shop.example","ip":"192.0.2.70","ips":"192.0.2.70,192.0.2.71","proto":"dns","port":"","verdict":"direct"}
 {"t":"12:00:00","name":"ads.com","ip":"","ips":"","proto":"dns","port":"","verdict":"block"}
 {"t":"12:00:00","name":"x.y.Ads.com","ip":"","ips":"","proto":"dns","port":"","verdict":"block"}
+{"t":"12:00:00","name":"nosuch.lan","ip":"","ips":"","proto":"dns","port":"","verdict":"noaddr"}
 {"t":"12:00:00","name":"good.ads.com","ip":"192.0.2.80","ips":"192.0.2.80","proto":"dns","port":"","verdict":"geo"}
 {"t":"12:00:00","name":"refused.example","ip":"5.5.5.5","ips":"5.5.5.5","proto":"dns","port":"","verdict":"block"}
 {"t":"12:00:00","name":"half.example","ip":"5.5.5.5","ips":"5.5.5.5,192.0.2.9","proto":"dns","port":"","verdict":"direct"}
 {"t":"12:00:00","name":"abc.example","ip":"192.0.2.11","ips":"192.0.2.11","proto":"dns","port":"","verdict":"direct"}
+{"t":"12:00:00","name":"both.example","ip":"192.0.2.61","ips":"192.0.2.61","proto":"dns","port":"","verdict":"direct"}
+{"t":"12:00:00","name":"neither.example","ip":"","ips":"","proto":"dns","port":"","verdict":"noaddr"}
+{"t":"12:00:00","name":"gone.example","ip":"","ips":"","proto":"dns","port":"","verdict":"noaddr"}
+{"t":"12:00:00","name":"w.ads.com","ip":"","ips":"","proto":"dns","port":"","verdict":"block"}
 {"t":"12:00:00","name":"shop.example","ip":"192.0.2.70","proto":"tcp","port":"443","verdict":"direct"}
 # the next round
 {"t":"12:00:00","name":"wait.example","ip":"192.0.2.80","ips":"192.0.2.80","proto":"dns","port":"","verdict":"geo"}
+# four rounds: one name is still without an answer
+# five: that is said, and once is enough
+{"t":"12:00:00","name":"refuses.example","ip":"","ips":"","proto":"dns","port":"","verdict":"nodns"}
+# it answers after all
+{"t":"12:00:00","name":"refuses.example","ip":"192.0.2.60","ips":"192.0.2.60","proto":"dns","port":"","verdict":"direct"}
 # a direct one
 shop.example direct
 ads.com block
 x.y.Ads.com block
-nosuch.lan direct
+nosuch.lan noaddr
 good.ads.com direct
 refused.example block
 half.example direct
 wait.example direct
 abc.example direct
+both.example direct
+neither.example noaddr
+gone.example noaddr
+six.example direct
+refuses.example direct
+w.ads.com block
+h.lan direct
 shop.example direct
 # asked and connected in the middle of a round: its row waits for the next one, for that one knows the name
 # (the next one)
 {"t":"12:00:00","name":"late.example","ip":"192.0.2.90","ips":"192.0.2.90","proto":"dns","port":"","verdict":"direct"}
 {"t":"12:00:00","name":"late.example","ip":"192.0.2.90","proto":"tcp","port":"443","verdict":"direct"}
 0' 'the analyzer'
-echo 'PASS: analyzer — blocked names and addresses, all addresses of a name, the asked name instead of the CDN'
+echo 'PASS: analyzer — blocked names and addresses, all addresses of a name, the asked name instead of the CDN, names without an address'
 
 # 8. Те, кто всё это вызывает -------------------------------------------------------------------
 line(){ extract "$1" | grep -n -F -- "$2" | head -n 1 | cut -d: -f1; }
@@ -851,7 +877,7 @@ before setup_firewall 'f=/tmp/.awg_blk_own' 'blk_own_lists "$f"'
 before setup_firewall 'if [ $_blk = 0 ] && grep -q' 'awg_conf_remove; domain_count=0; want_aaaa=0; _tdns_on=0'
 before setup_firewall 'exc_lost "$_cd/ipset"' 'awg_conf_assemble "$_cd"'
 before setup_firewall 'awg_conf_assemble "$_cd"' '>> "$EXC_DROP"'
-extract setup_firewall | grep -qF 'grep -qsxF "$_exset" "$EXC_DROP" "$EXC_DROP.run" || ipset_replay_dynamic "$_exset"' || fail 'an Apply carries over what a set is just being made to forget'
+extract setup_firewall | grep -F 'grep -qsxF "$_exset" "$EXC_DROP" "$EXC_DROP.run" || ipset_replay_dynamic "$_exset"' > /dev/null || fail 'an Apply carries over what a set is just being made to forget'
 [ "$(extract blk_sets | grep 'ipset create' | grep -vc 'timeout 86400')" = 0 ] || fail 'a set with "timeout 0" by default is looked through by the kernel every second'
 before do_firewall_restart 'blk_warm' 'acquire_lock ||'
 before do_service_event 'is_running && blk_warm' 'if acquire_lock; then'

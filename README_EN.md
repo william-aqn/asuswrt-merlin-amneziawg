@@ -240,7 +240,7 @@ A list by link may also be a hosts file, a dnsmasq list or an AdBlock / AdGuard 
 
 ### Traffic analysis
 
-Open the analysis with the icon next to a device in Device Rules, press "Start" and open the site or the app on that device. The table fills with the names the device asks for (the DNS tag) and with its connections; next to each stands where it goes and who owns the address.
+Open the analysis with the icon next to a device in Device Rules, press "Start" and open the site or the app on that device. The table fills with the names the device asks for (the DNS tag) and with its connections; next to each stands where it goes and who owns the address. "No DNS answer" and "No address" (there is no such name) mean that the site opens neither through the VPN nor past it.
 
 Tick the rows you need, choose a geo policy and press a button. The addon works out from the policy's mode which list the entry belongs to:
 
@@ -523,6 +523,13 @@ A: Press «Diagnostics». Since 1.5.30 the report tests the tunnel live (the `li
 - nothing comes back through the tunnel -- the router's setup is not the cause; look at the server or the provider (and try the same config in the provider's own client);
 - small requests pass, full-size packets do not -- lower the profile MTU (1280, for example) and restart the tunnel;
 - everything passes from the router -- the cause is on the device's side: its policy, its own DoH/DoT past the router, IPv6, a DPI-bypass tool or a firewall on the device itself. The per-device counters of marked packets are in the same report, in the routing section.
+
+**Q: Sites open through the VPN, but Russian ones do not, although they go direct?**
+
+A: Look at the option «DNS via tunnel» in the config. With it the router asks the DNS of your VPN for the addresses of all sites, those that go past the VPN included, and for every device at home. The DNS of some VPNs does not answer for Russian names, and that may depend on the country you have chosen. Untick it, press "Apply", then "Stop" and "Start", and reconnect the device to the Wi-Fi.
+- Russian sites open now -- that was it. If sites that go through the VPN stop opening instead, the DNS of your Internet provider fakes their addresses: set another DNS in the WAN settings;
+- you can keep the option if another DNS server is asked for the Russian names: add the line `server=/ru/su/xn--p1ai/77.88.8.8` to `/jffs/configs/dnsmasq.conf.add` and run `service restart_dnsmasq` over SSH;
+- since 1.5.35 "Diagnostics" checks this by itself (section `live probes`, lines `sites past the tunnel`), and the traffic analysis shows for which names DNS gave no answer.
 
 **Q: The site opens through the VPN, yet the service still sees my provider's address. Is that WebRTC?**
 

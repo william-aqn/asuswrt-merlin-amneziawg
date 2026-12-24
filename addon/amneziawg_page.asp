@@ -560,6 +560,8 @@ en: {
     VERDICT_DIRECT: "Direct",
     VERDICT_PENDING: "resolving…",
     VERDICT_BLOCK: "Blocked",
+    VERDICT_NODNS: "No DNS answer",
+    VERDICT_NOADDR: "No address",
     AN_HOSTS: "Ticked: domains — {0}, IPs — {1}.",
     AN_TAKE_NETS: "Take their subnets instead",
     AN_LOOKING: "Looking up the subnets: {0} of {1}…",
@@ -605,7 +607,7 @@ en: {
     AN_BLK_PRIV: "Addresses of the home network are never blocked, they were left out.",
     AN_NOTE_APPLY: "Added from the traffic analysis but not applied yet.",
     ANALYZE_NOTE_SUMMARY: "What does this analysis show?",
-    ANALYZE_NOTE: "Diagnostics. Rows with the DNS tag are the names the device asks for, the others are its connections. The route is worked out from the applied settings when the row appears: to see the new one after “Apply”, press “Stop” and “Start”. “Blocked” shows on DNS rows and on connections that were open before the block: a new connection refused by its address never becomes a row. Only devices that use the router as their DNS are fully visible, and starting restarts DNS for a few seconds. Owners and subnets are looked up by your browser at outside services (ipwho.is, RIPE, jsDelivr, GitHub). The first two get to see the address that is looked up.",
+    ANALYZE_NOTE: "Diagnostics. Rows with the DNS tag are the names the device asks for, the others are its connections. The route is worked out from the applied settings when the row appears: to see the new one after “Apply”, press “Stop” and “Start”. “Blocked” shows on DNS rows and on connections that were open before the block: a new connection refused by its address never becomes a row. “No DNS answer”: the DNS server has kept silent about this name, “No address”: it says that there is no such name. Such a site opens neither through the VPN nor past it. If DNS keeps silent about a whole group of sites, try switching “DNS via tunnel” off. Only devices that use the router as their DNS are fully visible, and starting restarts DNS for a few seconds. Owners and subnets are looked up by your browser at outside services (ipwho.is, RIPE, jsDelivr, GitHub). The first two get to see the address that is looked up.",
     ANALYZE_NONE_SELECTED: "Tick the rows you need. A click on an owner takes the whole subnet of that address.",
     ARIA_AN_SELALL: "Select all rows",
     MSG_REMOVE_DEVICE_CONFIRM: "Remove device «{0}» from the rules?",
@@ -852,6 +854,7 @@ en: {
     LBL_TUNNEL_DNS_TH: "DNS via tunnel",
     LBL_TUNNEL_DNS: "Route the whole LAN's DNS through the tunnel to the servers above while the VPN is up (needs DNS interception ON — inert in compatibility mode; defeats ISP DNS poisoning)",
     HINT_DNS: "used by “DNS via tunnel” below; empty = firmware DNS",
+    HINT_TUNNEL_DNS: "The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them.",
     HINT_NO_DNS_HTML: "<summary>Compatibility mode: disables AmneziaWG's DNS interception (port :53) so it can't clash with a co-resident DPI/proxy tool. ON by default for new installs. <u>Details</u></summary>Keep it on if <b>zapret2</b>, <b>Xray/XRAYUI</b> (v2ray, sing-box) or <b>b4</b> runs alongside — otherwise a DNS conflict can leave the network without internet. Geo by IP (GeoIP/antifilter) keeps working; geo by domains keeps working for clients that use the router as their DNS — only clients with a hardcoded external resolver lose domain-geo. A nearby zapret2 / Xray / v2ray / sing-box / b4 or NFQUEUE/TPROXY (iptables or nft) footprint also disables interception automatically even without this checkbox. Note: this only resolves the DNS conflict — with the «VPN — all traffic» policy, routing still takes the proxy's traffic, so for compatibility choose «Direct» or «VPN — Geo only».",
     TH_AUTOSTART: "Autostart",
     LBL_AUTOSTART: "Start the tunnel automatically after a router reboot",
@@ -1089,6 +1092,8 @@ ru: {
     VERDICT_DIRECT: "Напрямую",
     VERDICT_PENDING: "резолв…",
     VERDICT_BLOCK: "Заблокировано",
+    VERDICT_NODNS: "DNS не ответил",
+    VERDICT_NOADDR: "Нет адреса",
     AN_HOSTS: "Отмечено: доменов — {0}, IP — {1}.",
     AN_TAKE_NETS: "Взять вместо них подсети",
     AN_LOOKING: "Определяю подсети: {0} из {1}…",
@@ -1134,7 +1139,7 @@ ru: {
     AN_BLK_PRIV: "Адреса домашней сети не блокируются, они пропущены.",
     AN_NOTE_APPLY: "Добавлено из анализа трафика, но ещё не применено.",
     ANALYZE_NOTE_SUMMARY: "Что показывает этот анализ?",
-    ANALYZE_NOTE: "Диагностика. Строки с меткой DNS — это имена, которые устройство спрашивает, остальные — его соединения. Маршрут считается по применённым настройкам в момент, когда строка появилась: чтобы увидеть новый после «Применить», нажмите «Стоп» и «Старт». «Заблокировано» бывает у строк DNS и у соединений, открытых ещё до блокировки: новое соединение, запрещённое по адресу, в список не попадает. Полностью видны лишь устройства, которые используют DNS роутера; при старте DNS перезапускается на несколько секунд. Владельцев и подсети ваш браузер узнаёт у внешних сервисов (ipwho.is, RIPE, jsDelivr, GitHub). Первые два при этом видят адрес, о котором он спрашивает.",
+    ANALYZE_NOTE: "Диагностика. Строки с меткой DNS — это имена, которые устройство спрашивает, остальные — его соединения. Маршрут считается по применённым настройкам в момент, когда строка появилась: чтобы увидеть новый после «Применить», нажмите «Стоп» и «Старт». «Заблокировано» бывает у строк DNS и у соединений, открытых ещё до блокировки: новое соединение, запрещённое по адресу, в список не попадает. «DNS не ответил» — DNS промолчал в ответ на это имя, «Нет адреса» — сообщил, что такого имени нет. Такой сайт не откроется ни через VPN, ни напрямую. Если DNS молчит о целой группе сайтов, попробуйте выключить «DNS через туннель». Полностью видны лишь устройства, которые используют DNS роутера; при старте DNS перезапускается на несколько секунд. Владельцев и подсети ваш браузер узнаёт у внешних сервисов (ipwho.is, RIPE, jsDelivr, GitHub). Первые два при этом видят адрес, о котором он спрашивает.",
     ANALYZE_NONE_SELECTED: "Отметьте нужные строки. Нажатие на владельца возьмёт всю подсеть этого адреса.",
     ARIA_AN_SELALL: "Выбрать все строки",
     MSG_REMOVE_DEVICE_CONFIRM: "Удалить устройство «{0}» из правил?",
@@ -1381,6 +1386,7 @@ ru: {
     LBL_TUNNEL_DNS_TH: "DNS через туннель",
     LBL_TUNNEL_DNS: "Пускать DNS-запросы всей сети через туннель на указанные выше серверы, пока VPN запущен (нужен включённый перехват DNS — в режиме совместимости не действует; защищает от DNS-подмены провайдером)",
     HINT_DNS: "используется опцией «DNS через туннель» ниже; пусто = DNS прошивки",
+    HINT_TUNNEL_DNS: "Адреса сайтов, которые идут мимо VPN, тоже спрашиваются у этих серверов. Если с этой опцией не открываются российские сайты, снимите галочку: DNS вашего VPN может на них не отвечать.",
     HINT_NO_DNS_HTML: "<summary>Режим совместимости: отключает перехват DNS (порт :53) у AmneziaWG, чтобы он не конфликтовал с соседней DPI/прокси-утилитой. Для новых установок включён по умолчанию. <u>Подробнее</u></summary>Держите включённым, если рядом работает <b>zapret2</b>, <b>Xray/XRAYUI</b> (v2ray, sing-box) или <b>b4</b> — иначе конфликт DNS может оставить сеть без интернета. Geo по IP (GeoIP/antifilter) продолжает работать; geo по доменам работает для клиентов, использующих роутер как DNS — только клиенты с жёстко прописанным внешним резолвером теряют geo по доменам. Обнаруженный рядом zapret2 / Xray / v2ray / sing-box / b4 или след NFQUEUE/TPROXY (iptables или nft) тоже отключает перехват автоматически даже без этой галочки. Важно: галочка решает только конфликт по DNS — при политике «VPN — весь трафик» маршрутизация всё равно заберёт трафик прокси, поэтому для совместимости выбирайте «Напрямую» или «VPN — только Geo».",
     TH_AUTOSTART: "Автозапуск",
     LBL_AUTOSTART: "Автоматически запускать туннель после перезагрузки роутера",
@@ -4676,6 +4682,11 @@ var awgAnalyzeActive = false;
 var awgAnalyzeTimer = null;
 var awgAnalyzePrevFocus = null;
 var awgAnalyzeSel = {};   // checked-row map (key -> awgAnRow); survives the 1.5 s re-render
+// The router writes what it sees into one file, and the capture before has left its last word there: "stopped".
+// awgAnalyzeOld = when the capture started that the file told about last, awgAnalyzeWait = since when we have been
+// waiting for the first word of a new one (0 = it is there). Until 1.5.34 that old "stopped" ended the new capture
+// on the page (not on the router) for everybody who started a second one for the same device.
+var awgAnalyzeOld = 0, awgAnalyzeWait = 0;
 
 function awgPolicyLabel(p){
     if(p === 'vpn_all') return T('OPT_VPN_ALL');
@@ -4692,6 +4703,8 @@ function awgVerdictInfo(v){
     if(v === 'geo')     return { cls:'geo',     label:T('VERDICT_GEO') };
     if(v === 'pending') return { cls:'pending', label:T('VERDICT_PENDING') };
     if(v === 'block')   return { cls:'block',   label:T('VERDICT_BLOCK') };
+    if(v === 'nodns')   return { cls:'pending', label:T('VERDICT_NODNS') };
+    if(v === 'noaddr')  return { cls:'pending', label:T('VERDICT_NOADDR') };
     return                { cls:'direct',  label:T('VERDICT_DIRECT') };
 }
 function awgRowOf(el){
@@ -4816,8 +4829,10 @@ function awgAnalyzeResumeCheck(){
     x.onload = function(){
         if(x.status !== 200 || !x.responseText) return;
         var data; try { data = JSON.parse(x.responseText); } catch(e){ return; }
+        if(awgAnalyzeActive || awgAnalyzeStarting) return;      // "Start" was faster
+        if(data && data.started) awgAnalyzeOld = data.started;
         if(data && data.active && data.device === awgAnalyzeIp){
-            awgAnalyzeActive = true;
+            awgAnalyzeActive = true; awgAnalyzeWait = 0;
             awgAnalyzeSetToggle(true);
             if(awgAnalyzeTimer) clearInterval(awgAnalyzeTimer);
             awgAnalyzeTimer = setInterval(awgAnalyzePoll, 1500);
@@ -4847,6 +4862,7 @@ function awgAnalyzeStart(){
         onSubmit: function(){
             submitted = true;
             awgAnalyzeActive = true;
+            awgAnalyzeWait = Date.now();
             awgAnalyzeSel = {}; awgAnReset();   // the ticks belong to the rows that go away now
             awgAnalyzeSetToggle(true);
             var rows = document.getElementById('awg_analyze_rows');
@@ -4906,6 +4922,10 @@ function awgAnalyzePoll(){
 function awgAnalyzeRender(data){
     if(!data) return;
     if(data.device && awgAnalyzeIp && data.device !== awgAnalyzeIp) return;   // stale file, other device
+    if(awgAnalyzeActive && awgAnalyzeWait && !data.error && !(data.active && data.started !== awgAnalyzeOld)
+        && Date.now() - awgAnalyzeWait < 30000) return;   // the capture before; the router comes to ours in a moment
+    awgAnalyzeWait = 0;
+    if(data.started) awgAnalyzeOld = data.started;
     var polBox = document.getElementById('awg_analyze_policy');
     if(polBox && data.policy) polBox.textContent = awgPolicyLabel(data.policy);
     if(awgAnalyzeActive && data.active === false){   // backend auto-stopped (timeout)
@@ -6811,7 +6831,8 @@ function initAutocomplete(id, src){
                 </tr>
                 <tr>
                     <th data-i18n="LBL_TUNNEL_DNS_TH">DNS via tunnel</th>
-                    <td><label><input type="checkbox" id="awg_tunnel_dns"> <span data-i18n="LBL_TUNNEL_DNS" style="color:#FFCC00;">Route the whole LAN's DNS through the tunnel to the servers above while the VPN is up (needs DNS interception ON — inert in compatibility mode; defeats ISP DNS poisoning)</span></label></td>
+                    <td><label><input type="checkbox" id="awg_tunnel_dns"> <span data-i18n="LBL_TUNNEL_DNS" style="color:#FFCC00;">Route the whole LAN's DNS through the tunnel to the servers above while the VPN is up (needs DNS interception ON — inert in compatibility mode; defeats ISP DNS poisoning)</span></label>
+                        <div class="awg-hint" data-i18n="HINT_TUNNEL_DNS">The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them.</div></td>
                 </tr>
                 </table>
 

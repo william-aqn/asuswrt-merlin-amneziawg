@@ -4,7 +4,7 @@
 # heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real dnsmasq, ipset, iptables and
 # tc, and real questions and packets from devices of all policies.
 #
-# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [lock_taken] [segments] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
+# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [tunnel_dns] [xray] [watchdog] [midway] [lock_taken] [segments] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
 #   V=1 ...                        print every check, and the addon's journal at the end
 #   TEST_SOURCE=addon/x.sh ...     another copy of the backend, a path inside the repository
 # Each scenario gets a privileged container of its own without any network: the addon writes to /opt,
@@ -26,7 +26,7 @@ if [ -z "${AWG_LAB_IN:-}" ]; then
 FROM alpine:3
 RUN apk add --no-cache dnsmasq ipset iptables iptables-legacy iproute2 conntrack-tools bind-tools busybox-extras python3 openssl
 EOF
-    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway lock_taken segments limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
+    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all tunnel_dns xray watchdog midway lock_taken segments limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
     OUT=$(mktemp -d) || exit 3; trap 'rm -rf "$OUT"' EXIT
     for s in "$@"; do
         ( MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -e AWG_LAB_IN="$s" -e V="${V:-}" \
@@ -474,7 +474,7 @@ analyzer_direct(){ analyzer B 11 direct direct; }
 analyzer_all(){ analyzer C 12 vpn vpn; }
 analyzer(){
     ns=$1; listed=$3; other=$4
-    echo 'local=/userlocal.example/' >> /tmp/dnsmasq.base
+    printf '%s\n' 'local=/userlocal.example/' 'server=/silent.example/9.9.9.7' >> /tmp/dnsmasq.base      # (nobody listens there)
     settings <<X
 $DEVICES
 awg_geo_custom_domains yt.example
@@ -484,6 +484,7 @@ awg_blk_allow good.ads.example
 awg_analyze_device 192.168.50.$2
 X
     apply; router do_analyze_start >/dev/null 2>&1; usleep 200000; settle
+    dns $ns silent.example >/dev/null &
     for n in yt.example x.ads.example good.ads.example plain.example addr.example two.example cn.example userlocal.example; do dns $ns $n >/dev/null; dns $ns $n AAAA >/dev/null; done
     go $ns tcp 192.0.2.70 >/dev/null; go $ns udp 192.0.2.40 >/dev/null; go $ns tcp 5.5.5.5 >/dev/null
     sleep 5
@@ -498,8 +499,9 @@ for e in json.load(open('/www/user/awg_analyze.htm'))['entries']:
     is "a name whose address is blocked" "$(row addr.example dns)" "block 5.5.5.5"
     is "one address of two is blocked" "$(row two.example dns)" "$other 192.0.2.41,5.5.5.5"
     is "the name asked for, not the CDN's" "$(row cn.example dns) / $(row cn.example flow)" "$other 192.0.2.70 / $other "
-    # (a Geo device: a name that never got an address has no route to show, and no row)
-    is "a name the user's own dnsmasq refuses is not ours" "$(row userlocal.example dns)" "$([ $listed = $other ] && echo "$other ")"
+    is "a name the user's own dnsmasq refuses is not ours, but there is no address" "$(row userlocal.example dns)" "noaddr "
+    n=0; while [ -z "$(row silent.example dns)" ] && [ $n -lt 15 ]; do sleep 1; n=$((n+1)); done
+    is "a name the DNS server does not answer" "$(row silent.example dns)" "nodns "
     # the query log is cut in place: dnsmasq keeps writing to the file it has open
     log=$(sed -n 's/^log-facility=//p' /opt/amneziawg/dnsmasq_analyze.conf); inode=$(ls -i "$log" | awk '{print $1}')
     awk 'BEGIN { for (i = 0; i < 4000; i++) print "Dec 24 02:00:00 dnsmasq[1]: 9" i " 192.168.50.99/1234 query[A] filler" i ".example from 192.168.50.99" }' >> "$log"
@@ -669,6 +671,37 @@ X
     apply; is '…the next Apply does not take that for whole' "$(all | cmp - /tmp/whole && echo whole) $(go D tcp 9.0.0.9)" 'whole vpn'
     anew; echo "$phone; LONG=4.1" > /tmp/who; apply; sleep 2; : > /www/user/awg_log.htm; router do_watchdog >/dev/null 2>&1; settle
     is '…nor does the watchdog' "$(all | cmp - /tmp/whole && echo whole) $(journal | grep -c 'WATCHDOG: routing/marking incomplete (a rule of chain AWG')" 'whole 1'
+}
+
+# The field case behind 1.5.35: "DNS via tunnel" is on, and the DNS server of the VPN does not answer for some sites (here
+# .ru) that go past the tunnel. All the rest is as it should be. Who cannot open them, and who says why?
+tunnel_dns(){
+    postconf; ip rule add from 10.8.0.2 lookup 300 prio 100
+    # the firmware names its DNS servers in files, which our line in dnsmasq.postconf takes out
+    echo server=9.9.9.9 > /tmp/resolv.dnsmasq; echo nameserver 9.9.9.9 > /tmp/resolv.conf
+    sed -i '/^no-resolv$/d; s#^server=9.9.9.9$#servers-file=/tmp/resolv.dnsmasq\nresolv-file=/tmp/resolv.conf#' /tmp/dnsmasq.base
+    ip -n S addr add 100.64.0.1/32 dev lo; ip -n S route add local 100.64.0.0/24 dev lo; echo 100.64.0.1 > /opt/amneziawg/awg0.dns
+    printf '%s\n' no-resolv no-hosts bind-interfaces listen-address=100.64.0.1 cache-size=0 local-ttl=60 'address=/#/192.0.2.250' address=/yt.example/192.0.2.10 server=/ru/100.64.0.99 > /tmp/vpn.conf
+    ip netns exec S /tmp/bin/updns -C /tmp/vpn.conf --pid-file=/tmp/vpn.pid
+    printf '%s\n' '#!/bin/sh' 'for a; do case "$a" in *:443:*) case "$(python3 /src/tests/lab/blocking-docker.py try tcp "${a##*:}" 443)" in isp) printf 200; exit 0 ;; esac; exit 28 ;; esac; done; exit 7' > /tmp/bin/curl; chmod +x /tmp/bin/curl
+    report(){ AWG_LIB_MODE=1 sh -c '. "$0"; PATH="/tmp/bin:$PATH"; is_running(){ :; }; diag_tunnel_probes' "$SCRIPT" > /tmp/report 2>&1; }
+    everybody(){ for n in A B D; do visit $n ya.ru; done | tr '\n' ' '; }
+    with(){ settings <<X
+awg_default_policy direct
+awg_clients 192.168.50.10,laptop,vpn_geo,;192.168.50.11,tv,direct,
+awg_geo_custom_domains yt.example
+awg_watchdog_hosts 192.0.2.10
+awg_tunnel_dns $1
+X
+        apply; }
+    with 1; is 'a site on the lists' "$(visit A yt.example)" vpn
+    is 'a Russian one: the Geo device, one that goes direct, one without a rule' "$(everybody)" 'nodns nodns nodns '
+    report; is 'the report compares and says it' "$(grep -c '\.ru : NO ADDRESS; the DNS server on the WAN says 192.0.2.250, and that opens' /tmp/report) $(grep -c 'NOTE: the DNS servers of the VPN (100.64.0.1) gave no usable address for 4 of 4' /tmp/report)" '4 1'
+    echo 'server=/ru/9.9.9.9' >> /jffs/configs/dnsmasq.conf.add; service restart_dnsmasq
+    is 'the way out that keeps the option: a line of the user, who asks somebody else about .ru' "$(everybody) $(visit A yt.example)" 'isp isp isp  vpn'
+    sed -i '/^server=/d' /jffs/configs/dnsmasq.conf.add; service restart_dnsmasq; is '…and without it again' "$(visit D ya.ru)" nodns
+    with 0; is 'the option is off' "$(everybody) $(visit A yt.example)" 'isp isp isp  vpn'
+    report; is '…and so says the report' "$(grep -c '\.ru -> 192.0.2.250 : opens (http 200)' /tmp/report) $(grep -c NOTE: /tmp/report)" '4 0'
 }
 
 # The other networks of the home: the guests (G) and somebody who has come home through the VPN server of the firmware (R,
