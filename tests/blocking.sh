@@ -807,6 +807,9 @@ echo '# a Geo device'; round vpn_geo
 q 10 'reply wait.example is 192.0.2.80'
 echo '# the next round'; round vpn_geo
 echo '# a direct one'; : > "$ANALYZE_SEEN"; round direct | sed 's/.*"name":"\([^"]*\)".*"verdict":"\([^"]*\)".*/\1 \2/'
+echo '# asked and connected in the middle of a round: its row waits for the next one, for that one knows the name'
+blk_covers(){ [ -f "$TEST_TMP/late" ] || { q 13 'query[A] late.example from 192.168.1.20'; q 13 'reply late.example is 192.0.2.90'; sed 's/192.0.2.70/192.0.2.90/g' "$TEST_TMP/conntrack" > "$TEST_TMP/late"; cat "$TEST_TMP/late" > "$TEST_TMP/conntrack"; }; }
+round vpn_geo; echo '# (the next one)'; round vpn_geo
 ls "$TEST_TMP" | grep 'an.MAP\..' | wc -l
 EOF
 run_case 'analyzer'
@@ -832,6 +835,10 @@ half.example direct
 wait.example direct
 abc.example direct
 shop.example direct
+# asked and connected in the middle of a round: its row waits for the next one, for that one knows the name
+# (the next one)
+{"t":"12:00:00","name":"late.example","ip":"192.0.2.90","ips":"192.0.2.90","proto":"dns","port":"","verdict":"direct"}
+{"t":"12:00:00","name":"late.example","ip":"192.0.2.90","proto":"tcp","port":"443","verdict":"direct"}
 0' 'the analyzer'
 echo 'PASS: analyzer — blocked names and addresses, all addresses of a name, the asked name instead of the CDN'
 

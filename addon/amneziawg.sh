@@ -10432,6 +10432,9 @@ analyze_loop(){
             [ -n "$sz" ] && [ "$sz" -gt 262144 ] 2>/dev/null && \
                 { tail -c 131072 "$ANALYZE_DNS_LOG" > "${ANALYZE_DNS_LOG}.t" 2>/dev/null && cat "${ANALYZE_DNS_LOG}.t" > "$ANALYZE_DNS_LOG"; rm -f "${ANALYZE_DNS_LOG}.t"; }
         fi
+        # The connections first and the names after them: whoever has connected has asked before. The other way
+        # round a connection that began while the rows below were being made had no name, and never got one.
+        analyze_flows "$ip" > "$ANALYZE_MAP.f"
         analyze_build_map
         # --- DNS-request rows: domains the device is TRYING to reach (the intent), captured at
         # query time. Verdict from the resolved IPv4(s): vpn_geo -> geo if any is in the set, else
@@ -10469,7 +10472,7 @@ analyze_loop(){
             echo "dns:$dom" >> "$ANALYZE_SEEN"
             echo "{\"t\":\"$(date '+%H:%M:%S')\",\"name\":\"$dom\",\"ip\":\"${ipscsv%%,*}\",\"ips\":\"$ipscsv\",\"proto\":\"dns\",\"port\":\"\",\"verdict\":\"${verdict:-direct}\"}" >> "$ANALYZE_ENTRIES"
         done < "$ANALYZE_MAP.q"
-        analyze_flows "$ip" | while read -r proto dst dport nat; do
+        while read -r proto dst dport nat; do
             case "$dport" in -) dport="" ;; esac      # (no "[" here: a fork per flow every 2 s)
             # Skip LAN-local / router / loopback / multicast / broadcast destinations.
             case "$dst" in "$router_ip"|127.*|224.*|225.*|226.*|227.*|228.*|229.*|23[0-9].*|255.*|0.*) continue ;; esac
@@ -10483,7 +10486,7 @@ analyze_loop(){
             # On no list, yet it left with the tunnel's address: the WebRTC protection took it.
             [ "$verdict" = direct ] && [ -n "$tun_ip" ] && [ "$nat" = "$tun_ip" ] && verdict="vpn"
             echo "{\"t\":\"$(date '+%H:%M:%S')\",\"name\":\"$name\",\"ip\":\"$dst\",\"proto\":\"$proto\",\"port\":\"$dport\",\"verdict\":\"$verdict\"}" >> "$ANALYZE_ENTRIES"
-        done
+        done < "$ANALYZE_MAP.f"
         if [ -f "$ANALYZE_ENTRIES" ]; then
             tail -n "$ANALYZE_MAX_ENTRIES" "$ANALYZE_ENTRIES" > "${ANALYZE_ENTRIES}.t" 2>/dev/null && mv "${ANALYZE_ENTRIES}.t" "$ANALYZE_ENTRIES"
         fi
@@ -10494,7 +10497,7 @@ analyze_loop(){
     rm -f "$ANALYZE_FLAG"
     analyze_write "$ip" "$policy" false "$started"
     analyze_dns_log_off
-    rm -f "$ANALYZE_PID" "$ANALYZE_MAP".[qnb]
+    rm -f "$ANALYZE_PID" "$ANALYZE_MAP".[qnbf]
 }
 
 # Start a capture for the device IP in the awg_analyze_device setting. Returns immediately
@@ -10528,7 +10531,7 @@ do_analyze_stop(){
     rm -f "$ANALYZE_FLAG"
     pid=$(cat "$ANALYZE_PID" 2>/dev/null)
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
-    rm -f "$ANALYZE_PID" "$ANALYZE_SEEN" "$ANALYZE_MAP" "$ANALYZE_MAP".[qnb]
+    rm -f "$ANALYZE_PID" "$ANALYZE_SEEN" "$ANALYZE_MAP" "$ANALYZE_MAP".[qnbf]
     analyze_dns_log_off
     ip=$(get_setting awg_analyze_device); ip=$(printf '%s' "$ip" | tr -cd '0-9.')
     pol=$(analyze_device_policy "$ip")
