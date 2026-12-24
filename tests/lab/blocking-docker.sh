@@ -1,14 +1,16 @@
 #!/bin/sh
-# Lab for blocking (awg_blk_*, 1.5.33), for the traffic analysis and for the watchdog: the addon's REAL
-# backend (setup_firewall, heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real
-# dnsmasq, ipset and iptables, and real questions and packets from devices of all policies.
+# Lab for blocking (awg_blk_*, 1.5.33), for the traffic analysis, for the watchdog and for devices with a speed
+# limit in the firmware (limiter_*, 1.5.35, in limiter.sh): the addon's REAL backend (setup_firewall,
+# heal_base_rules, cleanup_firewall, do_analyze_start, do_watchdog …) with a real dnsmasq, ipset, iptables and
+# tc, and real questions and packets from devices of all policies.
 #
-# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway]
+# Manual (not part of CI), needs docker:   sh tests/lab/blocking-docker.sh [blocking] [lifecycle] [pause] [besides] [too_long] [drive] [moves] [download] [analyzer_geo] [analyzer_direct] [analyzer_all] [xray] [watchdog] [midway] [limiter_ip] [limiter_be] [limiter_default] [limiter_life] [limiter_race] [limiter_wan2] [limiter_guests] [limiter_xray] [limiter_webrtc]
 #   V=1 ...                        print every check, and the addon's journal at the end
 #   TEST_SOURCE=addon/x.sh ...     another copy of the backend, a path inside the repository
 # Each scenario gets a privileged container of its own without any network: the addon writes to /opt,
 # /jffs and /tmp there as it does on a router, and nothing outside is touched. The kernel is that of
-# the docker host and needs ip_set (hash:net), xt_set, xt_conntrack, REJECT and, for "xray", TPROXY.
+# the docker host and needs ip_set (hash:net), xt_set, xt_conntrack, REJECT, TPROXY for the two scenarios
+# with Xray, xt_mac, xt_iprange, xt_u32, sch_htb, sch_fq_codel, cls_fw and cls_u32 for limiter_*.
 # The image awg-blocking-lab is built on the first run (about 100 MB; docker rmi awg-blocking-lab).
 #
 #   A .10 Geo policy, B .11 direct, C .12 all traffic, D .13 not in the device list (br0, 192.168.50.x),
@@ -24,7 +26,7 @@ if [ -z "${AWG_LAB_IN:-}" ]; then
 FROM alpine:3
 RUN apk add --no-cache dnsmasq ipset iptables iptables-legacy iproute2 conntrack-tools bind-tools busybox-extras python3 openssl
 EOF
-    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway
+    [ $# -gt 0 ] || set -- blocking lifecycle pause besides too_long drive moves download analyzer_geo analyzer_direct analyzer_all xray watchdog midway limiter_ip limiter_be limiter_default limiter_life limiter_race limiter_wan2 limiter_guests limiter_xray limiter_webrtc
     OUT=$(mktemp -d) || exit 3; trap 'rm -rf "$OUT"' EXIT
     for s in "$@"; do
         ( MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -e AWG_LAB_IN="$s" -e V="${V:-}" \
@@ -538,7 +540,7 @@ X
     tick(){ : > /www/user/awg_log.htm; router do_watchdog >/dev/null 2>&1; settle; }
     # how often the rules were put up anew, and what the watchdog had to say about them
     said(){ echo "$(journal | grep -c 'Firewall/routes re-applied') $(journal | sed -n 's/.*WATCHDOG: .*marking \([^,]*\).*/\1/p')"; }
-    chains(){ echo "$(iptables -t mangle -S PREROUTING | grep -c -- '-j AWG$') $(iptables -t mangle -S AWG 2>/dev/null | grep -c MARK)"; }
+    chains(){ echo "$(iptables -t mangle -S PREROUTING | grep -c -- '^-A PREROUTING -j AWG$') $(iptables -t mangle -S AWG 2>/dev/null | grep -c MARK)"; }
     apply; rules=$(chains); tick                    # the first round puts up the base rules of do_start, which the lab leaves out
     is 'a listed name' "$(visit A yt.example)" vpn
     tick; is 'all is well: nothing to do' "$(journal)" ''
@@ -550,16 +552,12 @@ X
     qos; : > /www/user/awg_log.htm; router do_firewall_restart fast >/dev/null 2>&1; settle
     is 'the same through the firewall-start script' "$(said) $(visit A yt.example)" '1  vpn'
 
-    # What stays: a device with a limit in the bandwidth limiter. The firmware takes it out of PREROUTING before our jump is
-    # reached (the rules are those of add_bandwidth_limiter_rules), whoever puts the chain back. "All traffic" goes by an ip rule.
-    limiter(){
-        { printf '%s\n' '*mangle' ':PREROUTING ACCEPT [0:0]' ':OUTPUT ACCEPT [0:0]'
-          for i in "$@"; do printf -- "-A PREROUTING -s $i ! -d 192.168.50.1/255.255.255.0 -j %s\n" 'MARK --set-mark 30' RETURN; done; echo COMMIT; } | iptables-restore
-    }
-    limiter 192.168.50.10 192.168.50.12; tick
-    is 'the bandwidth limiter: rebuilt, but a device with a limit still goes past the VPN, unless it has "all traffic"' \
-        "$(said) $(chains) $(visit A yt.example) $(visit C yt.example)" "1 incomplete (mangle chain AWG $rules isp vpn"
-    limiter; tick; is '…without the limit through the VPN again' "$(said) $(visit A yt.example)" '1 incomplete (mangle chain AWG vpn'
+    # The bandwidth limiter does the same, and takes the devices with a limit out of PREROUTING before our jump is reached
+    # (more on that in the scenarios limiter_*).
+    restart_qos 192.168.50.10=0:8000:4000 192.168.50.12=1:8000:4000; tick
+    is 'the bandwidth limiter: rebuilt once, and a device with a limit goes through the VPN as well' \
+        "$(said) $(chains) $(visit A yt.example) $(visit C yt.example)" "1 incomplete (mangle chain AWG $rules vpn vpn"
+    restart_qos; tick; is '…switched off again: the firmware only empties the table' "$(said) $(visit A yt.example)" '1 incomplete (mangle PREROUTING hook vpn'
 
     flock /run/xtables.lock sleep 60 & usleep 200000; tick; kill $(pidof sleep) 2>/dev/null; usleep 200000
     is 'somebody holds the lock of iptables all the time: hands off' "$(said | cut -d: -f1) $(chains)" "0 probe inconclusive (iptables -C rc=4 $rules"
@@ -629,6 +627,8 @@ X
     with_script 'hit before the chain: the operation puts it up whole, the script sees to the masquerading only' '-t mangle -N AWG' "$empty" '1 1'
     with_script 'the firmware spares the marks (3006): the script waits all the same, and sees to the masquerading' '-A AWG -s 192.168.50.13' true '1 1'
 }
+
+. /src/tests/lab/limiter.sh
 
 "$AWG_LAB_IN"
 [ -z "$V" ] || journal | tail -60

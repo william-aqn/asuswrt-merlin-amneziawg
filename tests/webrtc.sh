@@ -164,7 +164,7 @@ assert_has "$R" 'build rc=0 mode=[] retry=0 state=[none]' 'off: nothing installe
 assert_has "$R" 'calls=0' 'off: not a single iptables call'
 for _w in 'off = unset' 'vpn differs' 'block differs' 'follows the tunnel address'; do assert_has "$R" "sig: $_w" 'chain fingerprint'; done
 # И с версиями, где этой настройки не было: у тех, кто её не включал, не меняется ничего.
-assert_has "$R" 'sig text: v1|vpn_geo|192.168.1.0/24||1.2.3.4|0x100|300|AWG geo|1|vpn|G|ok|exc' 'off: nothing about the option in the fingerprint'
+assert_has "$R" 'sig text: v2|vpn_geo|192.168.1.0/24||1.2.3.4|0x100|300|AWG geo|1|vpn|G|ok|exc' 'off: nothing about the option in the fingerprint'
 assert_eq "${R#*--- AWG
 }" "-s 192.168.1.20 -m set --match-set X dst -j RETURN
 -s 192.168.1.20 -m set --match-set G dst -j MARK --set-mark 0x100

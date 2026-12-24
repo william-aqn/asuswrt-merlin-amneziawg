@@ -4,7 +4,7 @@
 # Userspace amneziawg-go, per-device policy routing, GeoIP/GeoSite
 # =============================================================
 
-AWG_VERSION="1.5.34"
+AWG_VERSION="1.5.35"
 ADDON_DIR="/jffs/addons/amneziawg"
 AWG_DIR="/opt/amneziawg"
 CONF="$AWG_DIR/awg0.conf"
@@ -94,6 +94,7 @@ SCRIPT_NAME="amneziawg"
 RT_TABLE=300
 AWG_CHAIN="AWG"
 AWG_PRIO_CHAIN="AWG_PRIO"   # priority-over-xray chain, hooked FIRST in mangle PREROUTING
+LIM_STATE="/tmp/.awg_limiter"   # devices with a speed limit in the firmware (limiter_sync): "ok <how many>" or the WARNING that is in the journal; absent = none
 RTC_CHAIN="AWG_RTC"         # WebRTC leak protection: the UDP of Geo devices is looked at for STUN here
 RTC_STATE="/tmp/.awg_webrtc"   # "<vpn|block> <u32|string> <iptables used> [no-jump] [no-xray] [no-ipv6]" as installed (the last words = what is missing, webrtc_gap), or "<vpn|block> <nomatch|error>" when it could not be; absent = off
 # The block lists (awg_blk_*, see "Blocking"). In code "blackhole" is the kill-switch's route, so: "blk".
@@ -1535,17 +1536,19 @@ ipt_add_once(){
 # (RT-BE88U @1.3.8) our own PREROUTING jump and the whole AWG chain vanished from the
 # "mangle marks" section while the watchdog's -C probes saw every rule. Same pattern as
 # the server's srv_mangle_dump: firmware binary first (it knows its own targets), keep a
-# dump only on rc=0, else fall back to the possibly-truncated PATH-resolved one.
+# dump only on rc=0, else fall back to the possibly-truncated PATH-resolved one. rc 4 = one of
+# them found the lock taken: that passes, any other failure stays.
 mangle_dump(){
-    local _b _out
+    local _b _out _busy=""
     for _b in /usr/sbin/iptables /sbin/iptables; do
         [ -x "$_b" ] || continue
-        if _out=$("$_b" -t mangle -S 2>/dev/null); then
-            printf '%s\n' "$_out"
-            return 0
-        fi
+        _out=$("$_b" -t mangle -S 2>/dev/null)
+        case $? in
+            0) printf '%s\n' "$_out"; return 0 ;;
+            4) _busy=4 ;;
+        esac
     done
-    iptables -t mangle -S 2>/dev/null
+    iptables -t mangle -S 2>/dev/null || return ${_busy:-$?}
 }
 
 save_and_set_rp_filter(){
@@ -3477,7 +3480,7 @@ reconcile_owned_sets(){
 # swapped to the new content). $1=default_policy $2=lan_net $3=srv_net $4=endpoint.
 chain_state_sig(){
     {
-        echo "v1|$1|$2|$3|$4|$FWMARK|$RT_TABLE|$AWG_CHAIN"
+        echo "v2|$1|$2|$3|$4|$FWMARK|$RT_TABLE|$AWG_CHAIN"
         [ "$(webrtc_mode)" = off ] || echo "rtc|$(webrtc_mode)|$(tun_ip4)"
         cat "$CLIENTS_FILE" 2>/dev/null
         local _gid _set _exc
@@ -3556,6 +3559,7 @@ reconcile_ip_rules(){
 }
 
 cleanup_firewall(){
+    limiter_sync off      # first: a chain that is jumped to cannot be deleted
     # Unhook from PREROUTING (drain: a duplicate jump left by a past lock-blip race would
     # keep the chain referenced and make the -X below fail silently), flush, delete.
     ipt_drain -t mangle -D PREROUTING -j "$AWG_CHAIN"
@@ -4824,8 +4828,9 @@ webrtc_chain_build(){
     # fake addresses of a local proxy. A camera or a NAS there is watched over WebRTC as well.
     _rtc_add -d 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15 -j RETURN
     # A Geo default policy jumps here for every source. "Direct" and "all traffic" devices are not
-    # its business, but those keyed by IP have no RETURN in the main chain — ip rules 97/99 route
-    # them. (Keyed by MAC: a RETURN or the mark stops them before this point.)
+    # its business, but "all traffic" keyed by IP has no rule of its own in the main chain: ip rule
+    # 99 routes it. (The others are stopped before this point, by a RETURN or by the mark; "direct"
+    # ones keyed by IP since 1.5.35, and their RETURN here stays for the case that one did not get in.)
     case "$1" in
         vpn_geo|vpn_geo_*)
             if [ -f "$CLIENTS_FILE" ]; then
@@ -4968,6 +4973,109 @@ webrtc_v6_drop(){
         ip6tables -t $_tb -F "$RTC_CHAIN" 2>/dev/null
         ip6tables -t $_tb -X "$RTC_CHAIN" 2>/dev/null
     done
+}
+
+# --- Devices with a speed limit in the firmware (QoS -> Bandwidth Limiter), 1.5.35 ---
+# For each of them, and for a guest network with a limit, the firmware puts a pair into mangle PREROUTING:
+#     -A PREROUTING <its match> -j MARK <the number of its speed class>
+#     -A PREROUTING <its match> -j RETURN
+# In a built-in chain RETURN means "accept", so the packet never came as far as our jump at the end, and the
+# device went past the VPN under every policy that works by marks (a Geo policy, "all traffic" keyed by MAC,
+# the default policy). Now a jump of ours stands between the two, with the very same match:
+#     -A PREROUTING <its match> -j AWG
+# What our chain marks leaves the table with 0x100 and goes into the tunnel, everything else leaves it with
+# its speed class as ever. Nobody without a limit meets any of this.
+#
+# The limit itself: downloads get their class on the way out to the LAN, by the address, wherever they come
+# from, so that limit holds in the tunnel too. Uploads get it from the mark, and the classes stand on the WAN
+# interface only: a device uploads through our tunnel without a limit, as it does through the firmware's own
+# VPN clients. (Why the classes are not on awg0 as well: CLAUDE.md.)
+#
+# The firmware loads the whole table anew when anything about the limiter changes, and takes our chain with
+# it: the rebuild that follows comes here. Multi-WAN builds exchange their own rules only and append them
+# BEHIND our jump at the end, where their MARK spoils ours, and our jumps for the old ones stay; that is why
+# every round of the watchdog looks as well.
+
+# Prints "# <limits>" and behind it what has to change, as input for iptables-restore --noflush; no more than
+# the first line = all is as it should be. Nothing at all = our chain is not there, it is being rebuilt, and
+# whoever does that comes here at the end. $1 = off: no jump is wanted any more.
+# stdin: the whole mangle table as "iptables -S" prints it and "# end <its exit code>". A listing that failed or
+# was cut short says nothing about what is not in it: no plan then, only that code (2 without the last line).
+# The limiter is known by its first pair, the one for the router itself (mark 9). Of what follows only its own four forms count: an address, a MAC, a range (all three with
+# "! -d <the LAN>") and the subnet of a guest network, which is the whole LAN when the guests live in it.
+# A guest network has a pair for each radio band, all with the same match: nothing gets past the first one.
+# Our jumps are taken out by their text, never by their number: when somebody else has changed the table since
+# it was listed, the commit fails as a whole then, and does not take a stranger's rule away.
+limiter_plan(){
+    awk -v c="$AWG_CHAIN" -v off="$1" '
+        BEGIN { n = 0; rc = 2 }
+        /^# end/ { rc = $3 + 0 }
+        { sub(/ +$/, "") }                  # old versions end their lines with a blank
+        $0 == "-N " c { chain = 1 }
+        !/^-A PREROUTING / { next }
+        { t = substr($0, 15) }
+        t ~ (" -j " c "$") { ours[++k] = t; have = have n " " t "\n"; next }    # (the one at the end has no match)
+        { n++ }                             # places are counted without our own jumps
+        match(t, / -j MARK --set-x?mark 0x[0-9a-f]+(\/0x[0-9a-f]+)?$/) {
+            sel = substr(t, 1, RSTART - 1); mk = substr(t, RSTART + 1); above = n; next
+        }
+        sel != "" && t == sel " -j RETURN" && !off {
+            if (!lim) {
+                if (mk ~ / 0x9(\/|$)/ && sel ~ /^-s [0-9.\/]+ -d [0-9.\/]+$/) lim = 1
+            } else if (!(sel in seen) && (sel ~ /^-s [0-9.\/]+( ! -d [0-9.\/]+)?$/ || sel ~ /^! -d [0-9.\/]+ -m (mac --mac-source [0-9A-Fa-f:]+|iprange --src-range [0-9.-]+)$/)) {
+                seen[sel] = 1
+                place[++m] = above + 1; rule[m] = sel " -j " c; want = want above " " rule[m] "\n"
+            }
+        }
+        END {
+            if (rc) exit rc
+            if (!chain) exit
+            print "# " m + 0
+            if (have == want) exit
+            print "*mangle"
+            for (i = 1; i <= k; i++) print "-D PREROUTING " ours[i]
+            for (i = m; i > 0; i--) print "-I PREROUTING " place[i] " " rule[i]      # the last one first: the numbers above it stay true
+            print "COMMIT"
+        }'
+}
+
+# Bring the jumps in line with the limiter ($1 = off: take them all out), each time in ONE commit, and then look
+# again: somebody else may have changed the table between the look and the commit.
+limiter_sync(){
+    local _p _n _rc _st="" _new="" _err="" _tool=/usr/sbin/iptables-restore
+    [ -x "$_tool" ] || _tool=iptables-restore
+    for _n in 1 2 3 4 5 6; do
+        _p=$({ mangle_dump; echo "# end $?"; } | limiter_plan "$1"); _rc=$?
+        if [ $_rc -ne 0 ]; then
+            [ "$_st" = refused ] || _st=unlisted
+            # There are routers where neither program can list this table: two looks tell. A taken lock (4) passes.
+            [ $_n -lt 2 ] || [ $_rc -eq 4 ] || break
+        elif [ "${_p%COMMIT}" = "$_p" ]; then
+            _st=ok; break
+        elif [ $_n -eq 6 ]; then
+            break                   # five tries, and this was the look after the last of them
+        elif _err=$(printf '%s\n' "$_p" | "$_tool" --noflush 2>&1); then
+            _st=sent; _new=1; _err="the table keeps changing"; continue
+        else
+            # Either somebody else is at the table right now, or this program will not do: the one the firmware
+            # loads the limiter with comes first, after two refusals in a row the one on PATH.
+            [ "$_st" != refused ] || _tool=iptables-restore
+            _st=refused
+        fi
+        [ $_n -ge 5 ] || sleep 1
+    done
+    _n=$(echo "$_p" | sed -n '1s/^# //p')
+    case "$1$_st$_n" in
+        off*)      rm -f "$LIM_STATE" ;;
+        unlisted*|refused0|sent0) ;;                      # the next round of the watchdog looks again (a jump too many does no harm)
+        ok)        ;;                                     # our chain is not there
+        ok0)    rm -f "$LIM_STATE"
+                [ -z "$_new" ] || log_msg "Speed limits of the firmware (QoS -> Bandwidth Limiter) are gone, and so are our rules for them" ;;
+        ok*)    echo "ok $_n" > "$LIM_STATE"
+                [ -z "$_new" ] || log_msg "Speed limits of the firmware (QoS -> Bandwidth Limiter): $_n, the VPN policies apply to these devices too (inside the tunnel only the download limit holds)" ;;
+        *)      _err="WARNING: devices with a speed limit in the firmware (QoS -> Bandwidth Limiter) go past the VPN where a Geo policy or the default policy would send them into it: the rules for them could not be added ($(echo "${_err:-no message}" | tr '\n' ' ' | cut -c1-160))"
+                [ "$(cat "$LIM_STATE" 2>/dev/null)" = "$_err" ] || { echo "$_err" > "$LIM_STATE"; log_msg "$_err"; } ;;
+    esac
 }
 
 # Append a geo policy's mangle marking rules to AWG_CHAIN, honoring its mode (include/exclude)
@@ -6139,6 +6247,9 @@ setup_firewall(){
                 if [ -n "$mac" ]; then
                     iptables -t mangle -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j RETURN
                 else
+                    # The ip rule would do for the routing. The RETURN is for the firmware's speed limits: the
+                    # default policy's mark would wipe out the one that holds the device's speed class.
+                    iptables -t mangle -A "$AWG_CHAIN" -s "$dev_id" -j RETURN
                     ip_rule_replace from "$dev_id" lookup main prio 97
                 fi
                 log_msg "Route: $dev_id ($name) -> Direct (excluded)"
@@ -6219,6 +6330,9 @@ setup_firewall(){
     # not get in for a passing reason: the next Apply is the retry.)
     [ "$AWG_RTC_RETRY" = 1 ] || printf '%s' "$_chain_sig" > "$CHAIN_SIG_FILE"
     fi   # end of the _chain_dirty rebuild block (hot apply)
+
+    # --- Devices with a speed limit in the firmware are taken out of PREROUTING before the jump at its end ---
+    limiter_sync
 
     # --- Single fwmark rule for all marked traffic ---
     ip_rule_replace fwmark "$FWMARK" lookup $RT_TABLE prio 98
@@ -7357,6 +7471,20 @@ diag_webrtc(){
     echo "  STUN refused over IPv6: ${_n:-no rule (IPv6 is off on the router, no device uses the VPN, the protection is not installed over IPv4, or the rule could not be added — see the journal)}"
 }
 
+# Devices with a speed limit in the firmware: whether they come to our chain at all (limiter_plan has the last word
+# on that, not the state file). The rules themselves are in the listing of diag_marks.
+diag_limiter(){
+    local _p _n
+    _p=$({ mangle_dump; echo "# end $?"; } | limiter_plan) || { echo "firmware speed limits: (the mangle table cannot be listed)"; return 0; }
+    _n=$(echo "$_p" | sed -n '1s/^# //p')
+    case "$_n" in
+        '') echo "firmware speed limits: (chain $AWG_CHAIN is not there: the tunnel is stopped, or the chain is gone)"; return 0 ;;
+        0)  echo "firmware speed limits: none (QoS -> Bandwidth Limiter)"; return 0 ;;
+    esac
+    if [ "${_p%COMMIT}" = "$_p" ]; then _p="in place"; else _p="MISSING or out of date, such devices go past the VPN (the next round of the watchdog puts that right; so far: $(cat "$LIM_STATE" 2>/dev/null || echo '-'))"; fi
+    echo "firmware speed limits: $_n (QoS -> Bandwidth Limiter), our jumps for them: $_p; in the tunnel only the download limit holds"
+}
+
 # The block lists: what is chosen, what of it is in force, whether anything runs into it.
 diag_blocking(){
     local _n _l _c _z _b _m _i _w _s
@@ -7939,6 +8067,7 @@ do_diag(){
     echo "ip rule:"; ip rule show 2>/dev/null | sed 's/^/  /'
     echo "ip route table $RT_TABLE:"; ip route show table "$RT_TABLE" 2>/dev/null | sed 's/^/  /'
     diag_marks
+    diag_limiter
     diag_webrtc
     # Copy counters scoped to OUR rules. The old bare `grep -c TCPMSS` also counted FOREIGN
     # clamps (field RT-BE92U: xrayui_custom's PPTP MSS rule kept the counter at 1 with both
@@ -10628,7 +10757,7 @@ do_uninstall(){
     rm -f "$ANALYZE_FILE" "$ANALYZE_DNS_CONF" "$ANALYZE_DNS_LOG" /tmp/.awg_analyze_*
 
     rm -f "$AWG_INCIDENTS"
-    rm -f "$GEODYN_STASH" "$GEODYN_BORN" "$PROBE_STATE" "$TCPMSS_IN_STATE"   # nothing to take back after an uninstall
+    rm -f "$GEODYN_STASH" "$GEODYN_BORN" "$PROBE_STATE" "$TCPMSS_IN_STATE" "$LIM_STATE"   # nothing to take back after an uninstall
     rm -f "$CONN_HIST_BAK"   # update-time stash lives OUTSIDE $AWG_DIR — the package rm -rf misses it
     rm -rf "$ADDON_DIR"
 
@@ -10955,6 +11084,7 @@ heal_base_rules(){
     _heal_tcpmss_in
     _heal_base_rule "MASQUERADE"         nat    -I POSTROUTING -o "$IFACE" -j MASQUERADE
     blk_fw_heal "$_ctx"      # after the accepts: one that had to be put back stands above it now
+    limiter_sync
     if [ -n "$AWG_BASE_MISSING" ]; then
         log_msg "Base firewall rules were wiped (firmware firewall restart?) — re-added: $AWG_BASE_MISSING [$_ctx]"
         awg_incident "base rules wiped ($AWG_BASE_MISSING) — re-added by $_ctx"

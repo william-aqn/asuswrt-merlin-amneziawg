@@ -121,6 +121,7 @@ jobs:
           sh tests/webrtc.sh
           sh tests/blocking.sh
           sh tests/watchdog-marks.sh
+          sh tests/limiter.sh
           sh tests/install-online.sh
 
       - name: Check the router scripts with the routers' own shell (BusyBox 1.25.1)
@@ -132,7 +133,7 @@ jobs:
               [ -s "/tmp/$h.sh" ] || { echo "not found in build-ipk.sh: $h"; exit 1; }
             done
             for f in /src/addon/*.sh /src/*.sh /tmp/*.sh; do sh -n "$f" || { echo "does not parse: $f"; exit 1; }; done
-            mkdir /w && cp -r /src/addon /src/tests /src/*.sh /w/ && cd /w && sh tests/webrtc.sh && sh tests/blocking.sh && sh tests/watchdog-marks.sh && sh tests/install-online.sh'
+            mkdir /w && cp -r /src/addon /src/tests /src/*.sh /w/ && cd /w && sh tests/webrtc.sh && sh tests/blocking.sh && sh tests/watchdog-marks.sh && sh tests/limiter.sh && sh tests/install-online.sh'
 
       - name: Set up QEMU (ARM emulation for the static-musl awg build)
         uses: docker/setup-qemu-action@v3
