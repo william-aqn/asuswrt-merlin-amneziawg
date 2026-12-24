@@ -43,7 +43,10 @@ case "$url" in
     https://data.jsdelivr.com/v1/packages/gh/$repo/resolved) echo '{"type":"gh","name":"x/y","version":"9.9.2","links":{}}' ;;
     https://cdn.jsdelivr.net/gh/$repo@latest/*)
         f="$TEST_TREE/${url#*@latest/}"; [ -f "$f" ] || exit 22      # all of it, like the real one: ranges are ignored
-        cat "$f" && echo "all of ${url##*/}" >> "$TEST_TMP/asked" ;;
+        cat "$f"
+        # Has the reader taken all of it? Only one more line can tell: with SIGPIPE ignored, as on GitHub's
+        # runners, the cat of Ubuntu 26.04 (uutils) says 0 although the reader has long gone.
+        echo 2>/dev/null && echo "all of ${url##*/}" >> "$TEST_TMP/asked" ;;
     *.ipk)
         f=${url##*/}; v=${f#*_}; v=${v%-1_*}      # the address in the release, directly or through a mirror
         case "$url" in *"https://github.com/$repo/releases/download/v$v/$f") echo "package $f" > "$out" ;; *) exit 22 ;; esac ;;
