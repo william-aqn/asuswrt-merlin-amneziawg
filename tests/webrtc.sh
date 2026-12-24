@@ -26,7 +26,7 @@ run_case(){ $TEST_SHELL "$TEST_TMP/case.sh" > "$TEST_TMP/result" 2> "$TEST_TMP/e
 
 lib webrtc_mode ipt_wait webrtc_stun_match webrtc_probe webrtc_fail _rtc_add _rtc_refused webrtc_chain_build \
     webrtc_gap webrtc_jump webrtc_live_mode webrtc_chain_drop webrtc_v6_sync webrtc_v6_follow_xray webrtc_v6_drop \
-    setup_ipv6_block emit_geo_rules _xray_prio_geo setup_xray_priority cleanup_xray_priority ipt_drain chain_state_sig diag_webrtc
+    setup_ipv6_block emit_geo_rules _xray_prio_geo blk_prio_rules setup_xray_priority cleanup_xray_priority ipt_drain chain_state_sig diag_webrtc
 # The probe also tries the firmware's own programs by absolute path. Point it at the doubles
 # below: the machine running this test may have real ones there.
 grep -q '"/usr/sbin/$_tool" "/sbin/$_tool"' "$TEST_TMP/lib.sh" || fail 'the probe no longer lists the firmware paths'
@@ -97,6 +97,7 @@ cat > "$TEST_TMP/mock.sh" <<'EOF'
 RULES="$TEST_TMP/rules4"; CHAINS="$TEST_TMP/chains4"; V6="$TEST_TMP/rules6"; V6M="$TEST_TMP/rules6m"; CALLS="$TEST_TMP/calls"
 AWG_CHAIN=AWG; AWG_PRIO_CHAIN=AWG_PRIO; RTC_CHAIN=AWG_RTC; FWMARK=0x100; RT_TABLE=300; IFACE=awg0
 RTC_STATE="$TEST_TMP/rtc_state"; CLIENTS_FILE="$TEST_TMP/clients.list"; CHAIN_SIG_FILE="$TEST_TMP/sig"
+BLK_ON=/nonexistent/blk      # nothing is blocked here (tests/blocking.sh)
 iptables(){ sh "$TEST_TMP/ipt" path4 "$@"; }
 ip6tables(){ sh "$TEST_TMP/ipt" path6 "$@"; }
 reset(){
@@ -761,7 +762,7 @@ before cleanup_firewall 'webrtc_chain_drop' 'rm -f "$RTC_STATE"'
 before do_diag 'diag_marks' 'diag_webrtc'
 
 lib webrtc_mode ipt_wait webrtc_stun_match webrtc_probe webrtc_fail webrtc_gap _rtc_add _rtc_refused webrtc_chain_build webrtc_jump \
-    webrtc_live_mode emit_geo_rules setup_ipv6_block cleanup_ipv6_block analyze_flows analyze_loop
+    webrtc_live_mode emit_geo_rules setup_ipv6_block cleanup_ipv6_block analyze_flows analyze_loop blk_covers
 sed -e 's#"/usr/sbin/$_tool" "/sbin/$_tool"##g' -e 's#/proc/net/nf_conntrack#$TEST_TMP/conntrack#g' "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"
 { cat "$TEST_TMP/lib2.sh"; printf 'summary(){\n'; extract setup_firewall | sed -n '/^    case "${AWG_RTC_MODE}:/,/^    esac/p'; echo '}'; } > "$TEST_TMP/lib.sh"
 cat > "$TEST_TMP/case.sh" <<'EOF'

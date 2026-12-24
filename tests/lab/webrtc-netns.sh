@@ -46,7 +46,7 @@ trap 'exit 1' HUP INT TERM
 # --- the addon's functions, and the few things around them that a router would provide -----------
 for f in webrtc_mode tun_ip4 ipt_wait webrtc_stun_match webrtc_probe webrtc_fail _rtc_add _rtc_refused \
          webrtc_chain_build webrtc_gap webrtc_jump webrtc_live_mode webrtc_chain_drop \
-         webrtc_v6_sync webrtc_v6_drop ipt_drain _xray_prio_geo setup_xray_priority \
+         webrtc_v6_sync webrtc_v6_drop ipt_drain _xray_prio_geo blk_prio_rules setup_xray_priority \
          cleanup_xray_priority emit_geo_rules; do
     sed -n "/^$f(){/,/^}/p" "$SRC" > "$W/one"
     [ -s "$W/one" ] || { echo "function $f not found in $SRC" >&2; exit 3; }
@@ -60,7 +60,7 @@ cat > "$W/router.sh" <<'EOF'
 . "$W/lib.sh"
 SETTING=$1; LAYOUT=$2; KIND=$3; XRAY=$4
 IFACE=awg0; AWG_CHAIN=AWG; AWG_PRIO_CHAIN=AWG_PRIO; RTC_CHAIN=AWG_RTC; FWMARK=0x100; RT_TABLE=300
-RTC_STATE="$D/rtc_state"; CLIENTS_FILE="$D/clients.list"
+RTC_STATE="$D/rtc_state"; CLIENTS_FILE="$D/clients.list"; BLK_ON=/nonexistent/blk
 case "$LAYOUT" in device) DEFPOL=direct ;; *) DEFPOL=vpn_geo ;; esac
 xt(){      # $1 = program; the sets G (the list) and X (the exceptions) become their only address
     _p=$1; shift; _o=""

@@ -445,6 +445,9 @@ srv_setup_firewall(){
 
     # Per-peer «мимо Xray» rules (opt-in): reconcile to the current peer set.
     srv_setup_xray_bypass
+    # Our two accepts have just gone in at the top of FORWARD, above the client's refusal of blocked
+    # addresses: that one goes back above them, or it would not hold for the peers.
+    blk_fw_heal
 }
 
 srv_cleanup_firewall(){

@@ -73,11 +73,12 @@ See [CHANGELOG.md](CHANGELOG.md) for the full changelog (in Russian).
 - **Multiple geo policies** -- independent geo policies as tabs (up to 8); each with its own GeoIP / GeoSite / GeoCustom / Antifilter set, chosen per device. Identical lists download once into a shared pool
 - **Policy mode** -- *include* (only the lists go via VPN) or *exclude* (everything goes via VPN **except** the lists)
 - **Pointwise exclusions** -- own domains/IPs/files/URLs carved out of a policy (or, in exclude mode, carved back in)
+- **Blocking (blackhole)** -- lists that open on no device at home: ads and trackers, adult sites, your own domains and subnets, lists by link (since 1.5.33, see [Blocking](#blocking-blackhole))
 - **GeoIP service routing** -- IP ranges for Telegram, Google, Netflix, Twitter, etc. via [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip)
 - **GeoSite domain routing** -- domain lists via [v2fly/domain-list-community](https://github.com/v2fly/domain-list-community) + dnsmasq ipset
 - **Geo Antifilter** -- ready-made lists of resources blocked in Russia via [antifilter.download](https://antifilter.download/)
 - **GeoCustom — own entries** -- manual domains, CIDR subnets, own files and URL sources
-- **Traffic analyzer** -- per device, see which domains/connections go via VPN vs direct; add captured items to a chosen geo policy in one click
+- **Traffic analyzer** -- per device, see which domains/connections go via VPN, which go direct and which are blocked; one button sends what you tick (domains, addresses, whole subnets) to the lists of a policy, to its pointwise exclusions or to the block lists (see [Traffic analysis](#traffic-analysis))
 - **DNS interception** -- forces DNS through dnsmasq, blocks DoH/DoT for reliable geo routing
 - **DNS via tunnel** -- optionally the whole LAN resolves through the config's DNS servers inside the tunnel (provider-internal resolvers like `100.64.0.1` work too); ISP DNS poisoning is out of the picture, and the firmware DNS returns automatically when the tunnel goes down
 - **Kill switch** -- optional fail-closed mode: if the tunnel dies unexpectedly (daemon crash), traffic of VPN-policied devices is blocked instead of leaking to the WAN in the clear
@@ -192,7 +193,7 @@ All policies feed **one** tunnel — only *which* destinations enter it differs 
 
 > Exclude mode pulls nearly all traffic into the tunnel (like "all traffic", with carve-outs) — keep that in mind when coexisting with zapret/Xray/b4.
 
-**Pointwise exclusions** — a block at the end of the tab (own domains/IPs/subnets/files/URLs). Its entries behave as exceptions respecting the mode: in include mode they go **direct** (carved out of the VPN), in exclude mode — **into the VPN**. Handy when a large list (e.g. a GeoSite category) drags in too much.
+**Pointwise exclusions** — a block at the end of the tab (own domains/IPs/subnets/files/URLs). Its entries behave as exceptions respecting the mode: in include mode they go **direct** (carved out of the VPN), in exclude mode — **into the VPN**. Handy when a large list (e.g. a GeoSite category) drags in too much. [Traffic analysis](#traffic-analysis) shows which domains and addresses to exclude, and adds them with one button.
 
 ### GeoIP Service Lists
 
@@ -228,12 +229,58 @@ The full `domains.lst` (1.4M domains / 27 MB) is deliberately not offered — it
 
 ### GeoCustom — own entries
 
-- **Own domains** -- domains comma- or newline-separated (e.g. `example.com,service.org`)
+- **Own domains** -- domains comma- or newline-separated (e.g. `example.com,service.org`), subdomains included
 - **Own IPs / subnets** -- IP/CIDR comma-separated (e.g. `8.8.8.8,1.1.1.0/24`)
 - **Own files** -- named lists you can paste/edit right in the UI or upload from a file (domain → DNS, IP/subnet → ipset; `#` lines are comments)
 - **URL sources** -- links to downloadable lists of the same format
 
 The same fields exist in the **"Pointwise exclusions"** block — but there they act as exceptions (see [Geo policies](#geo-policies-tabs)).
+
+A list by link may also be a hosts file, a dnsmasq list or an AdBlock / AdGuard filter: of a filter only the rules for a whole domain are taken (`||site.com^`).
+
+### Traffic analysis
+
+Open the analysis with the icon next to a device in Device Rules, press "Start" and open the site or the app on that device. The table fills with the names the device asks for (the DNS tag) and with its connections; next to each stands where it goes and who owns the address.
+
+Tick the rows you need, choose a geo policy and press a button. The addon works out from the policy's mode which list the entry belongs to:
+
+| Button | Policy "Route the lists via VPN" | Policy "Lists go direct, everything else via VPN" |
+|--------|----------------------------------|---------------------------------------------------|
+| **Via VPN** | the policy's lists (GeoCustom) | "Pointwise exclusions" |
+| **Direct** | "Pointwise exclusions" | the policy's lists (GeoCustom) |
+| **Block** | [Blocking](#blocking-blackhole) — for all devices at home, no policy needed | the same |
+
+**Subnets.** A click on an owner takes the subnet that holds this address. "Take their subnets instead" does the same for all ticked rows, "Take all networks of this owner" takes every network of the same autonomous system, its number (AS…) is on the button. A long list goes in as a link, and the router downloads it itself. Big companies, Google for example, have several such systems: click the owner of the other addresses too. Your browser looks up subnets and owners at outside services: ipwho.is, RIPE, jsDelivr (GitHub if it does not answer).
+
+Nothing changes until "Apply". Example: a bank's app does not work through the VPN — tick its domains in the analysis, press "Direct", close the window and press "Apply". Lists do not affect a device with "VPN: all traffic": first give it a geo policy with the mode "Lists go direct, everything else via VPN".
+
+### Blocking (blackhole)
+
+The section "Blocking (blackhole) — for all devices" stands below the geo policies (since 1.5.33). Sites and addresses from its lists do not open **on any device at home**, whatever its policy.
+
+| Field | What goes in |
+|-------|--------------|
+| **GeoSite service lists** | categories of domains: ads and trackers — `category-ads-all`, adult sites — `category-porn`, telemetry — `category-telemetry` |
+| **Custom domains** | blocked together with their subdomains |
+| **Custom IPs / subnets** | everything that runs on such an address is blocked with it |
+| **GeoIP service lists** | the same for whole services; country codes, `google` or `cloudflare` take lots of ordinary sites with them |
+| **URL sources** | a plain list, a hosts file or an AdBlock / AdGuard filter |
+| **Never block** | domains, IPs and subnets that stay open even if they are on the lists above |
+| **Pause** | block nothing for now, keep the lists |
+
+For a blocked domain the router's DNS answers that there is no such name, and connections to blocked addresses are refused at once, so pages do not hang waiting. The heading of the section shows how many domains and ranges are in force now.
+
+**A site broke?** Open the traffic analysis of your device, press "Start" and open the site. Tick the rows marked "Blocked", press "Unblock", close the window and press "Apply". It is these rows that matter: most of the time a site breaks because of somebody else's domain that it loads.
+
+Good to know:
+
+- Blocking works **while the VPN is on**. While it is stopped, restarting or switching profiles, everything opens.
+- It holds for the whole network at once: the router's DNS answers every device the same. Rules for single devices are what AdGuard Home, for example, can do.
+- Domains are blocked by the router's DNS. Switch off "Private DNS" on Android and "Secure DNS" in the browser: with a DNS of its own a device gets around the blocking, and with DNS interception on, an Android phone may even lose the internet. In compatibility mode (no DNS interception) it is easiest to get around. This is no parental control.
+- If AdGuard Home runs on the router, block domains there: the devices ask it. In the guest networks of 3006 firmware only the blocking of addresses works.
+- Addresses are blocked over IPv4 only. The addresses of blocked domains are not blocked: thousands of sites run on one address, and a list of ads would take ordinary ones with it.
+- Ads inside YouTube videos and social feeds stay: they come from the same addresses as the content.
+- Big lists are limited by the router's memory: up to 20,000 domains with 256 MB, up to 100,000 with 512 MB, up to 250,000 with 1 GB and more. On firmware with strict memory accounting (gnuton 388.11, for example) it is up to 20,000 with 512 MB and up to 100,000 with 1 GB and more, with an old dnsmasq (before 2.86) up to 5,000 on any router. The section says so when not all domains fit; for addresses the log does. "Custom domains" always count. With lists of that size "Apply" may take up to a minute.
 
 ### Server mode — inbound connections (v1.3.0)
 
@@ -381,6 +428,8 @@ Internet <-- awg0 (tunnel) <-- iptables mangle chain AWG <-- br0 (LAN devices)
                                           |
                                   fwmark 0x100 -> routing table 300 -> awg0
 ```
+
+Blocking stands apart from the policies: domains are `local=/…/` lines in dnsmasq's configuration, addresses are the ipset `awg_blk` (with `awg_blk_x` for what must not be blocked) and the chain `AWG_BLK` at the top of `FORWARD`.
 
 **Server** (inbound connections; its own interface and daemon, the client part is untouched):
 

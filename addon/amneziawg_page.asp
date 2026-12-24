@@ -217,6 +217,7 @@
 .awg-verdict.geo  { background:#1a6e2e; color:#fff; }
 .awg-verdict.direct { background:#444b52; color:#cfd6dd; }
 .awg-verdict.pending { background:#5a4a1a; color:#f0d28a; }
+.awg-verdict.block { background:#7a1f1f; color:#ffd7d7; }
 /* Marks a row as a DNS resolve request (intent) vs an actual connection. */
 .awg-dns-tag { display:inline-block; padding:0 5px; border-radius:3px; font-size:10px; font-weight:bold; background:#2d4a63; color:#9ec9ee; vertical-align:middle; }
 /* Live analysis table layout. */
@@ -227,6 +228,21 @@
 #awg_analyze_table td.awg-an-owner { color:#8a929c; font-size:11px; }
 #awg_analyze_table td.awg-an-owner .awg-own-link { cursor:pointer; border-bottom:1px dotted #5a636b; }
 #awg_analyze_table td.awg-an-owner .awg-own-link:hover { color:#cfd5db; border-bottom-color:#8fb7de; }
+/* The one line above the analyzer's buttons: what is about to be added, what was, what went wrong. */
+.awg-an-line { flex:1 1 100%; min-height:18px; max-height:92px; overflow:auto; font-size:12px; line-height:1.5; color:#b6bdc7; word-break:break-word; }
+.awg-an-line.sel { color:#e7ebee; }
+.awg-an-line.ok { color:#5bd75b; }
+.awg-an-line.err { color:#f0ad4e; }
+.awg-an-pol { flex:1 1 280px; display:flex; align-items:center; gap:8px; font-size:12px; color:#b6bdc7; }
+.awg-an-pol select { flex:1 1 auto; min-width:0; max-width:320px; }
+.awg-an-go { flex:0 0 auto; display:flex; flex-wrap:wrap; gap:8px; }
+.awg-link { background:none; border:none; padding:0; color:#7cc0ff; font:inherit; text-decoration:underline; cursor:pointer; text-align:left; }
+/* A phone has no room for the time column: with it the route badge was cut off at the right edge. */
+@media (max-width:640px){
+#awg_analyze_table th:nth-child(2), #awg_analyze_table td:nth-child(2) { display:none; }
+#awg_analyze_table th { width:auto !important; }
+#awg_analyze_table td.awg-an-mono { white-space:normal; }
+}
 .awg-add-btn, .awg-import-btn {
     cursor: pointer;
     font-size: 12px;
@@ -275,6 +291,10 @@ textarea.awg-geo-ta {
 .awg-details > summary { cursor:pointer; }
 .awg-details > summary::-webkit-details-marker, .awg-hint summary::-webkit-details-marker { color:#b6bdc7; }
 .awg-hint summary { cursor:pointer; color:#d7dce3; }
+/* Folded sections among the lists, with what is in them next to the title. */
+.awg-fold > summary { cursor:pointer; padding:7px 10px; background:#2b3338; border:1px solid #455055; border-radius:4px; font-size:13px; font-weight:bold; color:#e7ebee; }
+.awg-fold > div { border:1px solid #455055; border-top:none; border-radius:0 0 4px 4px; padding:8px 10px; }
+.awg-cnt { font-weight:normal; font-size:12px; color:#93E7FF; }
 
 /* Inline Apply ack + invalid-field highlight. */
 .awg-ack { display:inline-block; margin-left:10px; font-size:12px; opacity:0; transition:opacity .2s; }
@@ -511,7 +531,7 @@ en: {
     GEO_TABS_RAM_HINT: "Each policy is a separate ipset combining only its own GeoIP / GeoSite / GeoCustom / Antifilter lists. Many large lists across several policies can exhaust RAM on low-memory routers.",
     ANALYZE_TARGET_POLICY: "Add to:",
     ANALYZE_PICK_POLICY: "— choose geo policy —",
-    ANALYZE_NEED_POLICY: "Choose a geo policy to add to.",
+    ANALYZE_NEED_POLICY: "Choose a geo policy first.",
     // ---- client rows ----
     ARIA_DEVICE_IP: "Device IP address",
     ARIA_DEVICE_NAME: "Device name",
@@ -533,24 +553,60 @@ en: {
     ANALYZE_COL_DEST: "Destination",
     ANALYZE_COL_VERDICT: "Route",
     ANALYZE_COL_OWNER: "Owner",
-    OWNER_CLICK_HINT: "click: add this network · Shift-click: whole AS",
+    OWNER_CLICK_HINT: "click to take this subnet, Shift-click for all networks of the owner",
     OWNER_PFX: "AS: {0} IPv4 prefixes",
-    OWNER_LOOKING: "Looking up the network…",
-    OWNER_NO_PREFIX: "Couldn't determine the network.",
-    OWNER_NO_ASN: "No ASN for this owner.",
-    OWNER_CONFIRM_NET: "Add {0} — network {1} — to this policy's custom IPs?",
-    OWNER_CONFIRM_AS: "Add ALL {2} IPv4 prefixes of {0} ({1}) to custom IPs? This can be a lot.",
-    OWNER_ADDED_NET: "Added network {0} ({1} new). Don't forget Apply.",
-    OWNER_ADDED_AS: "Added {0} ranges of {1}. Don't forget Apply.",
     VERDICT_VPN: "VPN",
     VERDICT_GEO: "VPN (Geo)",
     VERDICT_DIRECT: "Direct",
     VERDICT_PENDING: "resolving…",
+    VERDICT_BLOCK: "Blocked",
+    AN_HOSTS: "Ticked: domains — {0}, IPs — {1}.",
+    AN_TAKE_NETS: "Take their subnets instead",
+    AN_LOOKING: "Looking up the subnets: {0} of {1}…",
+    AN_NETS: "Subnets — {0}: {1}.",
+    AN_NET_GUESS: "a guess, RIPE did not answer",
+    AN_NET_SIZE: "{0} addresses",
+    AN_NET_MORE: "and {0} more",
+    AN_NET_SKIP: "Left out, no public address known: {0}.",
+    AN_NET_NONE: "No subnet found: the address is a private one, or nothing is known about it. Tick the row and add the domain or the address itself.",
+    AN_AS_TAKE: "Take all networks of this owner (AS{0})",
+    AN_AS_URL: "All networks of {0} (AS{1}), {2} subnets. The settings have no room for that many, so a link to the list goes in: the router downloads it after “Apply”.",
+    AN_AS_FAIL: "The list of networks of AS{0} did not load. Try again later or take a single subnet.",
+    AN_CANCEL: "Cancel",
+    AN_BTN_VPN: "Via VPN",
+    AN_BTN_DIRECT: "Direct",
+    AN_BTN_BLOCK: "Block",
+    AN_BTN_UNBLOCK: "Unblock",
+    AN_TITLE_BLOCK: "For all devices at home, not only this one",
+    AN_HINT_INC: "“Via VPN” adds to the lists of “{0}”, “Direct” to its pointwise exclusions. “Block” is for all devices at home, not only for this one.",
+    AN_HINT_EXC: "“Direct” adds to the lists of “{0}”, “Via VPN” to its pointwise exclusions. “Block” is for all devices at home, not only for this one.",
+    AN_HINT_NONE: "“Via VPN” and “Direct” need a policy to add to. “Block” does not: it is for all devices at home, not only for this one.",
+    AN_WARN_OTHER: "⚠ This device has another policy (“{0}”), so what you add to “{1}” does not affect it.",
+    AN_WARN_ALL: "⚠ All traffic of this device goes via the VPN, and the lists do not affect it. To send some sites direct, first give it a geo policy with the mode “{0}”, then add them to it.",
+    AN_WARN_DIR: "⚠ This device goes direct, and the lists do not affect it. To send some sites via the VPN, first give it a geo policy with the mode “{0}”, then add them to it.",
+    AN_PLACE_INC: "Lists of “{0}”",
+    AN_PLACE_EXC: "Pointwise exclusions of “{0}”",
+    AN_PLACE_BLK: "Blocking for all devices",
+    AN_ACK: "{0}: domains added — {1}, IPs and subnets — {2}.",
+    AN_ACK_URL: "{0}: a link to the list was added.",
+    AN_ACK_HAD: "{0}: all of it is there already.",
+    AN_ACK_SOME: "There already — {0}.",
+    AN_ACK_MOVED: "{0}: moved here from the opposite list — {1}.",
+    AN_ACK_UNBLK: "No longer blocked — {0}.",
+    AN_ACK_SHADE: "⚠ Nothing changes for {0}: the exclusion {1} is stronger. Remove that one first.",
+    AN_ACK_APPLY: "Takes effect after “Apply”.",
+    AN_ACK_PAUSED: "⚠ Blocking is paused: untick “{0}” in the section “{1}”.",
+    AN_NOFIT: "Not added: the firmware's settings store has no room for it ({0} bytes needed, the limit is {1}). Tick fewer rows or shorten the lists.",
+    AN_UNBLK_URL: "A whole owner cannot be unblocked at once: take single subnets.",
+    AN_BLK_ASK: "Block on ALL devices at home?",
+    AN_BLK_ASK_DOM: "These domains and their subdomains stop opening on every device of the home network, not only on “{0}”.",
+    AN_BLK_ASK_IP: "These addresses stop answering for everybody, and so does every other site that runs on them.",
+    AN_BLK_ASK_UNDO: "You can undo it in the section “{0}”.",
+    AN_BLK_PRIV: "Addresses of the home network are never blocked, they were left out.",
+    AN_NOTE_APPLY: "Added from the traffic analysis but not applied yet.",
     ANALYZE_NOTE_SUMMARY: "What does this analysis show?",
-    ANALYZE_NOTE: "Diagnostic. Shows the device's DNS requests (tagged DNS — what it's trying to reach) and its actual connections, each labeled Direct or VPN/Geo. Starting briefly restarts DNS to capture queries; only devices that use the router as DNS are visible. Verdict reflects the device's applied policy and the current geo lists. Owner (ASN) is resolved in your browser via an external service (ipwho.is).",
-    ANALYZE_ADD_SELECTED: "+ To custom domains/IPs",
-    ANALYZE_ADDED_ACK: "Added: {0} domains, {1} IPs (don't forget to Apply)",
-    ANALYZE_NONE_SELECTED: "Nothing selected",
+    ANALYZE_NOTE: "Diagnostics. Rows with the DNS tag are the names the device asks for, the others are its connections. The route is worked out from the applied settings when the row appears: to see the new one after “Apply”, press “Stop” and “Start”. “Blocked” shows on DNS rows and on connections that were open before the block: a new connection refused by its address never becomes a row. Only devices that use the router as their DNS are fully visible, and starting restarts DNS for a few seconds. Owners and subnets are looked up by your browser at outside services (ipwho.is, RIPE, jsDelivr, GitHub). The first two get to see the address that is looked up.",
+    ANALYZE_NONE_SELECTED: "Tick the rows you need. A click on an owner takes the whole subnet of that address.",
     ARIA_AN_SELALL: "Select all rows",
     MSG_REMOVE_DEVICE_CONFIRM: "Remove device «{0}» from the rules?",
     MSG_DEVICE_REMOVED: "Device removed.",
@@ -613,6 +669,9 @@ en: {
     NOHS_KS: " — and with the <b>kill-switch ON</b>, all VPN-routed traffic is blocked, so those devices have no internet until the handshake succeeds",
     DNSGEO_USER: "⚠ Domain-based geo lists are active ({0} domains in dnsmasq), but <b>DNS interception is off</b> (compatibility mode). Domains feed the routing only for clients that use the router's DNS — devices with DoH/private DNS bypass the VPN, so in practice mostly the IP lists (GeoIP/Antifilter) route. Not running zapret/Xray/b4? Turn compatibility mode off to re-enable interception.",
     DNSGEO_AUTO: "⚠ Domain-based geo lists are active ({1} domains), but DNS interception is <b>disabled automatically because of {0}</b>. Domains populate only for clients that use the router's DNS; IP lists keep working.",
+    DNSBLK_TOO: "The same goes for the blocking of domains.",
+    DNSBLK_USER: "⚠ Domains are not blocked on every device: <b>DNS interception is off</b> (compatibility mode). A device with a DNS of its own (“Private DNS” on Android, “Secure DNS” in the browser) gets around the blocking. Not running zapret/Xray/b4? Turn compatibility mode off.",
+    DNSBLK_AUTO: "⚠ Domains are not blocked on every device: DNS interception is <b>disabled automatically because of {0}</b>. A device with a DNS of its own gets around the blocking.",
     MEM_SQUEEZE_NOSWAP: "⚠ <b>The router is short on memory for this tunnel.</b> This firmware uses strict memory accounting (<code>vm.overcommit_memory=2</code>), and so little of that budget is left that the VPN daemon runs at its minimum settings: heap ceiling {0} MiB, packet buffer pool {1} × 64 KB. Under sustained load — video through the tunnel above all — the daemon can run out of memory, crash and be restarted by the watchdog, which looks like «the VPN drops every few minutes». <b>What helps:</b> a <b>swap file on the USB drive</b> (amtm → swap, 1 GB) — under strict accounting swap raises the memory budget one-to-one, and the next tunnel start gets a higher ceiling. Use a healthy drive: if it fails or is unplugged, programs whose memory was moved to swap will crash. Stopping unused addons and Entware services also frees budget, but usually far less.",
     MEM_SQUEEZE_SWAP: "⚠ <b>The router is short on memory for this tunnel.</b> Even with swap ({2} MiB), strict memory accounting (<code>vm.overcommit_memory=2</code>) leaves so little budget that the VPN daemon runs at its minimum settings: heap ceiling {0} MiB, packet buffer pool {1} × 64 KB. Under sustained load the daemon can run out of memory and be restarted by the watchdog — it looks like «the VPN drops every few minutes». <b>What helps:</b> enlarge the swap file (e.g. to 1 GB), or stop other memory consumers — unused addons and Entware services, and firmware features such as AiProtection, Traffic Analyzer or Adaptive QoS (their background services count against this budget). The next tunnel start picks up the higher ceiling.",
     CONF_PENDING: "⚠ The saved connection config differs from the one the tunnel is <b>currently running</b>. «Apply» updates routing/geo on the fly but never restarts the tunnel — press <b>«Restart»</b> to switch to the new config (keys, endpoint, obfuscation, DNS, MTU).",
@@ -735,6 +794,7 @@ en: {
     OVF_BREAKDOWN: "What takes the space (bytes of the saved settings):",
     OVF_PROFILE: "Profile #{0} «{1}»: {2} bytes (I1–I5: {3} of them)",
     OVF_GEO: "Geo policy «{0}»: {1} bytes",
+    OVF_BLK: "Blocking: {0} bytes",
     OVF_CLIENTS: "Device list: {0} bytes",
     OVF_AWG_OTHER: "Other AmneziaWG settings: {0} bytes",
     OVF_SERVER: "AWG server (awgs_*): {0} bytes",
@@ -827,7 +887,7 @@ en: {
     TH_CUSTOM_IPS: "Custom IPs / subnets",
     HINT_CUSTOM_IPS: "Comma- or newline-separated: individual IPs or CIDR subnets.",
     TBL_GEO_CUSTOM: "GeoCustom — your own domains / IPs / files",
-    HINT_GEO_CUSTOM_FORMAT: "One entry per line. A domain (<code>example.com</code>) is routed via DNS; an IPv4 address or CIDR subnet (<code>1.2.3.0/24</code>) is added to the ipset (IPv6 is skipped). Text after <code>#</code> is a comment. A URL must return a plain-text list in this format. Files live inside the firmware's settings store, which holds only <b>about 2 KB of text per tab (~150 lines)</b> — put a bigger list online (e.g. a GitHub raw link) and add it as a URL source: those have no size limit.",
+    HINT_GEO_CUSTOM_FORMAT: "One entry per line. A domain (<code>example.com</code>) is routed via DNS; an IPv4 address or CIDR subnet (<code>1.2.3.0/24</code>) is added to the ipset (IPv6 is skipped). Text after <code>#</code> is a comment. A URL must return a text list in this format, a hosts file, a dnsmasq list or an AdBlock / AdGuard filter. Files live inside the firmware's settings store, which holds only <b>about 2 KB of text per tab (~150 lines)</b> — put a bigger list online (e.g. a GitHub raw link) and add it as a URL source: those have no size limit.",
     TH_GEO_FILES: "Custom files",
     TH_GEO_URLS: "URL sources",
     TBL_GEO_MODE: "How the lists work",
@@ -838,6 +898,33 @@ en: {
     GEO_MODE_HINT_DIRECT: "Matched destinations go direct; everything else routes via VPN. Note: this pulls most of the device's traffic into the tunnel.",
     TBL_GEO_EXCLUDE: "Pointwise exclusions for this policy",
     HINT_GEO_EXCLUDE: "In include mode they go DIRECT (carved out of the VPN); in exclude mode they go via VPN (carved back in). Same format as GeoCustom.",
+    GEO_CNT: "entries — {0}",
+    HINT_EXC_DOMAINS: "Comma- or newline-separated. Subdomains are included.",
+    // ---- blocking (blackhole) ----
+    TBL_BLK: "Blocking (blackhole)",
+    BLK_ALL: "for all devices",
+    BLK_CNT: "domains — {0}, IP ranges — {1}",
+    BLK_PAUSED: "paused",
+    BLK_STOPPED: "the VPN is off, nothing is blocked now",
+    BLK_PENDING: "not in force yet",
+    BLK_LOADING: "Lists still downloading: {0}.",
+    BLK_MISS: "Lists not downloaded: {0}. The log says which. Check their names and links and press “{1}” below.",
+    BLK_BAD: "Not blocked, neither a domain nor an IPv4 address: {0}. A whole service (tiktok) goes under “{1}”.",
+    BLK_LEFT: "Not all domains fit: this router takes no more than {0} from the lists. Drop some of the lists.",
+    BLK_ERR_DOM: "Domains are not blocked because of an error, see the log.",
+    BLK_ERR_IP: "Addresses are not blocked because of an error, see the log.",
+    BLK_AGH: "AdGuard Home runs on this router and answers the devices itself, so domains from these lists may still open. Block domains in AdGuard Home. Addresses and subnets are blocked as usual.",
+    HINT_BLK_HTML: "Sites and addresses from these lists do not open <b>on any device at home</b>, whatever its policy. It works while the VPN is on. Domains are blocked together with their subdomains, addresses over IPv4 only. After “Apply” a site that is already open may go on for a few minutes.<br>Domains are blocked by the router's DNS. Switch off “Private DNS” on Android and “Secure DNS” in the browser: with a DNS of its own a device gets around the blocking, and an Android phone may even lose the Internet. The guest networks of 3006 firmware (guests, kids, IoT) have a DNS of their own: only addresses are blocked there.",
+    TH_BLK_OFF: "Pause",
+    LBL_BLK_OFF: "Block nothing for now, keep the lists",
+    HINT_BLK_GEOSITE: "Ads and trackers: category-ads-all. Adult sites: category-porn. Telemetry: category-telemetry. Start typing, and names are suggested. Ads inside YouTube videos stay: they come from the same addresses as the videos.",
+    HINT_BLK_GEOIP: "⚠ Everything that runs on these addresses is blocked. Country codes and google, cloudflare, fastly, cloudfront take lots of ordinary sites with them. For ads and single services use GeoSite.",
+    HINT_BLK_DOMAINS: "Comma- or newline-separated. Subdomains are blocked too.",
+    HINT_BLK_IPS: "Single IPs or CIDR subnets. Every site that runs on such an address is blocked with it. Addresses of the home network are never blocked.",
+    TH_BLK_ALLOW: "Never block",
+    HINT_BLK_ALLOW_HTML: "Domains, IPs and subnets that stay open even if they are on the lists above. A site closed by its address (own IPs, GeoIP) does not open by its name: add its IP or subnet.<br><b>A site broke, and it is not on the lists itself?</b> Open the traffic analysis of your device under “Device rules”. If it is not there, add it and, instead of “VPN: all traffic”, choose the same as in “Default policy”: then nothing changes for it. Press “Start”, open the site, tick the rows marked “Blocked”, press “Unblock”, then “Apply”.",
+    HINT_BLK_URLS: "Links to plain lists (a domain or an IP per line), hosts files or AdBlock / AdGuard filters. Of a filter only the rules for a whole domain are taken (||site.com^).",
+    MSG_BLK_URL_BAD: "“URL sources” in the section “{0}”: “{1}” is not a link the router can download. It has to start with http:// or https://, the host name in Latin letters.",
     BTN_ADD_GEO_FILE: "+ Add file",
     BTN_ADD_GEO_URL: "+ Add URL",
     BTN_LOAD_FROM_FILE: "Load from file",
@@ -973,7 +1060,7 @@ ru: {
     GEO_TABS_RAM_HINT: "Каждая политика — отдельный ipset, объединяющий только свои списки GeoIP / GeoSite / GeoCustom / Antifilter. Много больших списков в нескольких политиках могут исчерпать память на слабых роутерах.",
     ANALYZE_TARGET_POLICY: "Добавить в:",
     ANALYZE_PICK_POLICY: "— выберите гео-политику —",
-    ANALYZE_NEED_POLICY: "Выберите гео-политику для добавления.",
+    ANALYZE_NEED_POLICY: "Сначала выберите гео-политику.",
     // ---- client rows ----
     ARIA_DEVICE_IP: "IP-адрес устройства",
     ARIA_DEVICE_NAME: "Имя устройства",
@@ -995,24 +1082,60 @@ ru: {
     ANALYZE_COL_DEST: "Назначение",
     ANALYZE_COL_VERDICT: "Маршрут",
     ANALYZE_COL_OWNER: "Владелец",
-    OWNER_CLICK_HINT: "клик: добавить эту подсеть · Shift+клик: весь AS",
+    OWNER_CLICK_HINT: "нажмите, чтобы взять эту подсеть; с Shift — все сети владельца",
     OWNER_PFX: "AS: {0} IPv4-префиксов",
-    OWNER_LOOKING: "Определяю подсеть…",
-    OWNER_NO_PREFIX: "Не удалось определить подсеть.",
-    OWNER_NO_ASN: "У этого владельца нет ASN.",
-    OWNER_CONFIRM_NET: "Добавить {0} — подсеть {1} — в «Свои IP» этой политики?",
-    OWNER_CONFIRM_AS: "Добавить ВСЕ {2} IPv4-префиксов {0} ({1}) в «Свои IP»? Это может быть много.",
-    OWNER_ADDED_NET: "Добавлена подсеть {0} ({1} нов.). Не забудьте «Применить».",
-    OWNER_ADDED_AS: "Добавлено {0} диапазонов {1}. Не забудьте «Применить».",
     VERDICT_VPN: "VPN",
     VERDICT_GEO: "VPN (Geo)",
     VERDICT_DIRECT: "Напрямую",
     VERDICT_PENDING: "резолв…",
+    VERDICT_BLOCK: "Заблокировано",
+    AN_HOSTS: "Отмечено: доменов — {0}, IP — {1}.",
+    AN_TAKE_NETS: "Взять вместо них подсети",
+    AN_LOOKING: "Определяю подсети: {0} из {1}…",
+    AN_NETS: "Подсетей — {0}: {1}.",
+    AN_NET_GUESS: "примерно, RIPE не ответил",
+    AN_NET_SIZE: "адресов: {0}",
+    AN_NET_MORE: "и ещё {0}",
+    AN_NET_SKIP: "Пропущено, внешний адрес неизвестен: {0}.",
+    AN_NET_NONE: "Подсеть не нашлась: адрес внутренний, или сведений о нём нет. Отметьте строку и добавьте сам домен или адрес.",
+    AN_AS_TAKE: "Взять все сети этого владельца (AS{0})",
+    AN_AS_URL: "Все сети {0} (AS{1}), подсетей — {2}. Столько в настройки не поместится, поэтому добавится ссылка на список: роутер скачает его после «Применить».",
+    AN_AS_FAIL: "Список сетей AS{0} не загрузился. Попробуйте позже или возьмите одну подсеть.",
+    AN_CANCEL: "Отмена",
+    AN_BTN_VPN: "Через VPN",
+    AN_BTN_DIRECT: "Напрямую",
+    AN_BTN_BLOCK: "Блокировать",
+    AN_BTN_UNBLOCK: "Разблокировать",
+    AN_TITLE_BLOCK: "Для всех устройств дома, а не только для этого",
+    AN_HINT_INC: "«Через VPN» добавит в списки политики «{0}», «Напрямую» — в её точечные исключения. «Блокировать» касается всех устройств дома, а не только этого.",
+    AN_HINT_EXC: "«Напрямую» добавит в списки политики «{0}», «Через VPN» — в её точечные исключения. «Блокировать» касается всех устройств дома, а не только этого.",
+    AN_HINT_NONE: "Для «Через VPN» и «Напрямую» выберите политику. «Блокировать» обходится без неё и касается всех устройств дома, а не только этого.",
+    AN_WARN_OTHER: "⚠ У этого устройства другая политика («{0}»), и то, что вы добавите в «{1}», на него не подействует.",
+    AN_WARN_ALL: "⚠ У этого устройства весь трафик идёт через VPN, списки на него не действуют. Чтобы отдельные сайты шли напрямую, сначала дайте ему гео-политику с режимом «{0}», а потом добавьте их в неё.",
+    AN_WARN_DIR: "⚠ Трафик этого устройства идёт напрямую, списки на него не действуют. Чтобы отдельные сайты шли через VPN, сначала дайте ему гео-политику с режимом «{0}», а потом добавьте их в неё.",
+    AN_PLACE_INC: "Списки политики «{0}»",
+    AN_PLACE_EXC: "Точечные исключения политики «{0}»",
+    AN_PLACE_BLK: "Блокировка у всех устройств",
+    AN_ACK: "{0}: добавлено доменов — {1}, IP и подсетей — {2}.",
+    AN_ACK_URL: "{0}: добавлена ссылка на список.",
+    AN_ACK_HAD: "{0}: всё это там уже есть.",
+    AN_ACK_SOME: "Уже были там — {0}.",
+    AN_ACK_MOVED: "{0}: перенесено сюда из противоположного списка — {1}.",
+    AN_ACK_UNBLK: "Больше не блокируется — {0}.",
+    AN_ACK_SHADE: "⚠ Для {0} ничего не изменится: сильнее исключение {1}. Сначала уберите его.",
+    AN_ACK_APPLY: "Заработает после «Применить».",
+    AN_ACK_PAUSED: "⚠ Блокировка на паузе: снимите галочку «{0}» в разделе «{1}».",
+    AN_NOFIT: "Не добавлено: в хранилище настроек прошивки не хватает места (нужно {0} байт, предел — {1}). Отметьте меньше строк или сократите списки.",
+    AN_UNBLK_URL: "Разблокировать все сети владельца сразу нельзя, возьмите отдельные подсети.",
+    AN_BLK_ASK: "Заблокировать на ВСЕХ устройствах дома?",
+    AN_BLK_ASK_DOM: "Эти домены вместе с поддоменами перестанут открываться на всех устройствах домашней сети, а не только на «{0}».",
+    AN_BLK_ASK_IP: "Эти адреса станут недоступны всем, а вместе с ними и другие сайты, которые на них работают.",
+    AN_BLK_ASK_UNDO: "Вернуть всё назад можно в разделе «{0}».",
+    AN_BLK_PRIV: "Адреса домашней сети не блокируются, они пропущены.",
+    AN_NOTE_APPLY: "Добавлено из анализа трафика, но ещё не применено.",
     ANALYZE_NOTE_SUMMARY: "Что показывает этот анализ?",
-    ANALYZE_NOTE: "Диагностика. Показывает DNS-запросы устройства (метка DNS — что оно пытается вызвать) и его реальные соединения, у каждого — вердикт «напрямую» или «VPN/Geo». При старте кратко перезапускается DNS для захвата запросов; видны только устройства, использующие роутер как DNS. Вердикт отражает применённую политику устройства и текущие гео-списки. Владелец (ASN) резолвится в вашем браузере через внешний сервис (ipwho.is).",
-    ANALYZE_ADD_SELECTED: "+ В свои домены/IP",
-    ANALYZE_ADDED_ACK: "Добавлено: {0} доменов, {1} IP (не забудьте «Применить»)",
-    ANALYZE_NONE_SELECTED: "Ничего не отмечено",
+    ANALYZE_NOTE: "Диагностика. Строки с меткой DNS — это имена, которые устройство спрашивает, остальные — его соединения. Маршрут считается по применённым настройкам в момент, когда строка появилась: чтобы увидеть новый после «Применить», нажмите «Стоп» и «Старт». «Заблокировано» бывает у строк DNS и у соединений, открытых ещё до блокировки: новое соединение, запрещённое по адресу, в список не попадает. Полностью видны лишь устройства, которые используют DNS роутера; при старте DNS перезапускается на несколько секунд. Владельцев и подсети ваш браузер узнаёт у внешних сервисов (ipwho.is, RIPE, jsDelivr, GitHub). Первые два при этом видят адрес, о котором он спрашивает.",
+    ANALYZE_NONE_SELECTED: "Отметьте нужные строки. Нажатие на владельца возьмёт всю подсеть этого адреса.",
     ARIA_AN_SELALL: "Выбрать все строки",
     MSG_REMOVE_DEVICE_CONFIRM: "Удалить устройство «{0}» из правил?",
     MSG_DEVICE_REMOVED: "Устройство удалено.",
@@ -1075,6 +1198,9 @@ ru: {
     NOHS_KS: " — а с <b>включённым килл-свичом</b> весь VPN-трафик блокируется, поэтому на этих устройствах интернета не будет, пока рукопожатие не пройдёт",
     DNSGEO_USER: "⚠ Выбраны доменные гео-списки ({0} доменов в dnsmasq), но <b>перехват DNS выключен</b> (режим совместимости). Домены наполняют маршрутизацию только у устройств, использующих DNS роутера, — устройства с DoH/приватным DNS пройдут мимо VPN, т.е. фактически работают в основном IP-списки (GeoIP/Antifilter). Если zapret/Xray/b4 не используются — выключите режим совместимости, и перехват включится.",
     DNSGEO_AUTO: "⚠ Выбраны доменные гео-списки ({1} доменов), но перехват DNS <b>отключён автоматически из-за {0}</b>. Домены будут наполняться только у устройств, использующих DNS роутера; IP-списки работают как обычно.",
+    DNSBLK_TOO: "То же относится и к блокировке доменов.",
+    DNSBLK_USER: "⚠ Домены блокируются не на всех устройствах: <b>перехват DNS выключен</b> (режим совместимости). Устройство со своим DNS («Персональный DNS-сервер» на Android, «Безопасный DNS» в браузере) блокировку обойдёт. Если zapret/Xray/b4 не используются, выключите режим совместимости.",
+    DNSBLK_AUTO: "⚠ Домены блокируются не на всех устройствах: перехват DNS <b>отключён автоматически из-за {0}</b>. Устройство со своим DNS блокировку обойдёт.",
     MEM_SQUEEZE_NOSWAP: "⚠ <b>Роутеру не хватает памяти для этого туннеля.</b> Прошивка использует строгий учёт памяти (<code>vm.overcommit_memory=2</code>), и свободного бюджета осталось так мало, что VPN-демон работает на минимальных настройках: потолок памяти {0} МиБ, пул пакетных буферов {1} × 64 КБ. Под нагрузкой — прежде всего при просмотре видео через туннель — демону может не хватить памяти: он падает, и его поднимает watchdog, а со стороны это выглядит как «VPN отваливается каждые несколько минут». <b>Что помогает:</b> <b>файл подкачки на USB-накопителе</b> (amtm → swap, 1 ГБ) — при строгом учёте swap один к одному увеличивает бюджет памяти, и при следующем запуске туннель получит потолок выше. Нужен исправный накопитель: если он откажет или его извлекут, программы, чья память ушла в подкачку, упадут. Отключение неиспользуемых аддонов и служб Entware тоже освобождает бюджет, но обычно намного меньше.",
     MEM_SQUEEZE_SWAP: "⚠ <b>Роутеру не хватает памяти для этого туннеля.</b> Даже с подкачкой ({2} МиБ) строгий учёт памяти (<code>vm.overcommit_memory=2</code>) оставляет так мало бюджета, что VPN-демон работает на минимальных настройках: потолок памяти {0} МиБ, пул пакетных буферов {1} × 64 КБ. Под нагрузкой демону может не хватить памяти, и его перезапускает watchdog — выглядит это как «VPN отваливается каждые несколько минут». <b>Что помогает:</b> увеличьте файл подкачки (например, до 1 ГБ) или отключите другие потребители памяти — неиспользуемые аддоны и службы Entware, а также функции прошивки вроде AiProtection, анализатора трафика или адаптивного QoS (их фоновые службы расходуют этот же бюджет). Туннель получит потолок выше при следующем запуске.",
     CONF_PENDING: "⚠ Сохранённая конфигурация подключения отличается от той, на которой туннель <b>работает сейчас</b>. «Применить» обновляет маршрутизацию/гео на лету, но туннель не перезапускает — нажмите <b>«Перезапустить»</b>, чтобы перейти на новую конфигурацию (ключи, endpoint, обфускация, DNS, MTU).",
@@ -1197,6 +1323,7 @@ ru: {
     OVF_BREAKDOWN: "Что занимает место (байты сохраняемых настроек):",
     OVF_PROFILE: "Профиль #{0} «{1}»: {2} байт (из них I1–I5: {3})",
     OVF_GEO: "Гео-политика «{0}»: {1} байт",
+    OVF_BLK: "Блокировка: {0} байт",
     OVF_CLIENTS: "Список устройств: {0} байт",
     OVF_AWG_OTHER: "Прочие настройки AmneziaWG: {0} байт",
     OVF_SERVER: "Сервер AWG (awgs_*): {0} байт",
@@ -1289,7 +1416,7 @@ ru: {
     TH_CUSTOM_IPS: "Свои IP / подсети",
     HINT_CUSTOM_IPS: "Через запятую или с новой строки: отдельные IP или подсети CIDR.",
     TBL_GEO_CUSTOM: "GeoCustom — свои домены / IP / файлы",
-    HINT_GEO_CUSTOM_FORMAT: "Один элемент в строке. Домен (<code>example.com</code>) маршрутизируется через DNS; IPv4-адрес или подсеть CIDR (<code>1.2.3.0/24</code>) добавляется в ipset (IPv6 пропускается). Текст после <code>#</code> — комментарий. Файл по ссылке должен возвращать простой текстовый список в этом формате. Свои файлы хранятся в настройках прошивки, а туда помещается лишь <b>около 2 КБ текста на вкладку (~150 строк)</b> — большой список выложите по ссылке (например, raw-ссылка GitHub) и добавьте как URL-источник: у них ограничения размера нет.",
+    HINT_GEO_CUSTOM_FORMAT: "Один элемент в строке. Домен (<code>example.com</code>) маршрутизируется через DNS; IPv4-адрес или подсеть CIDR (<code>1.2.3.0/24</code>) добавляется в ipset (IPv6 пропускается). Текст после <code>#</code> — комментарий. По ссылке должен быть текстовый список в этом формате, файл hosts, список dnsmasq или фильтр AdBlock / AdGuard. Свои файлы хранятся в настройках прошивки, а туда помещается лишь <b>около 2 КБ текста на вкладку (~150 строк)</b> — большой список выложите по ссылке (например, raw-ссылка GitHub) и добавьте как URL-источник: у них ограничения размера нет.",
     TH_GEO_FILES: "Свои файлы",
     TH_GEO_URLS: "URL-источники",
     TBL_GEO_MODE: "Как работают списки",
@@ -1300,6 +1427,33 @@ ru: {
     GEO_MODE_HINT_DIRECT: "Совпавшее со списками идёт напрямую; всё остальное — в VPN. Внимание: это тянет почти весь трафик устройства в туннель.",
     TBL_GEO_EXCLUDE: "Точечные исключения для этой политики",
     HINT_GEO_EXCLUDE: "В режиме «включение» идут НАПРЯМУЮ (вырезаются из VPN); в режиме «исключение» — наоборот в VPN. Формат как у GeoCustom.",
+    GEO_CNT: "записей — {0}",
+    HINT_EXC_DOMAINS: "Через запятую или с новой строки. Поддомены тоже учитываются.",
+    // ---- blocking (blackhole) ----
+    TBL_BLK: "Блокировка (blackhole)",
+    BLK_ALL: "у всех устройств",
+    BLK_CNT: "доменов — {0}, диапазонов IP — {1}",
+    BLK_PAUSED: "пауза",
+    BLK_STOPPED: "VPN выключен, сейчас ничего не блокируется",
+    BLK_PENDING: "ещё не действует",
+    BLK_LOADING: "Ещё загружаются списки: {0}.",
+    BLK_MISS: "Не загружено списков: {0}. Каких именно, написано в журнале. Проверьте названия и ссылки и нажмите «{1}» ниже.",
+    BLK_BAD: "Не блокируется, это не домен и не IPv4-адрес: {0}. Сервис целиком (tiktok) указывают в поле «{1}».",
+    BLK_LEFT: "Поместились не все домены: этот роутер берёт из списков не больше {0}. Уберите часть списков.",
+    BLK_ERR_DOM: "Домены не блокируются из-за ошибки, подробности в журнале.",
+    BLK_ERR_IP: "Адреса не блокируются из-за ошибки, подробности в журнале.",
+    BLK_AGH: "На роутере работает AdGuard Home, и устройства спрашивают адреса у него, поэтому домены из этих списков могут открываться. Домены блокируйте в самом AdGuard Home. Адреса и подсети блокируются как обычно.",
+    HINT_BLK_HTML: "Сайты и адреса из этих списков не открываются <b>ни на одном устройстве дома</b>, какая бы политика у него ни стояла. Работает, пока включён VPN. Домены блокируются вместе с поддоменами, адреса — только по IPv4. После «Применить» уже открытый сайт может проработать ещё несколько минут.<br>Домены блокирует DNS роутера. Отключите «Персональный DNS-сервер» на Android и «Безопасный DNS» в браузере: со своим DNS устройство обойдёт блокировку, а телефон на Android может и вовсе остаться без интернета. У гостевых сетей в прошивках 3006 (гостевая, детская, IoT) DNS отдельный: там блокируются только адреса.",
+    TH_BLK_OFF: "Пауза",
+    LBL_BLK_OFF: "Пока ничего не блокировать, списки сохранить",
+    HINT_BLK_GEOSITE: "Реклама и трекеры — category-ads-all, сайты для взрослых — category-porn, телеметрия — category-telemetry. Начните вводить, и появятся подсказки. Реклама внутри роликов YouTube останется: она идёт с тех же адресов, что и сами ролики.",
+    HINT_BLK_GEOIP: "⚠ Блокируется всё, что работает на этих адресах. Коды стран, а также google, cloudflare, fastly и cloudfront заденут множество обычных сайтов. Для рекламы и отдельных сервисов берите GeoSite.",
+    HINT_BLK_DOMAINS: "Через запятую или с новой строки. Поддомены блокируются тоже.",
+    HINT_BLK_IPS: "Отдельные IP или подсети CIDR. Вместе с адресом блокируются все сайты, которые на нём работают. Адреса домашней сети не блокируются.",
+    TH_BLK_ALLOW: "Не блокировать",
+    HINT_BLK_ALLOW_HTML: "Домены, IP и подсети, которые останутся открыты, даже если они есть в списках выше. Сайт, закрытый по адресу (свои IP, GeoIP), по имени не откроется: добавьте его IP или подсеть.<br><b>Сайт сломался, хотя самого его в списках нет?</b> Откройте анализ трафика своего устройства в «Правилах устройств». Если его там нет, добавьте его и вместо «VPN: весь трафик» выберите то же, что в «Политике по умолчанию»: тогда для него ничего не изменится. Нажмите «Старт», зайдите на сайт, отметьте строки «Заблокировано», нажмите «Разблокировать», а потом «Применить».",
+    HINT_BLK_URLS: "Ссылки на простые списки (домен или IP в строке), файлы hosts или фильтры AdBlock / AdGuard. Из фильтра берутся только правила на домен целиком (||site.com^).",
+    MSG_BLK_URL_BAD: "«URL-источники» в разделе «{0}»: ссылку «{1}» роутер скачать не сможет. Она должна начинаться с http:// или https://, а имя сайта — быть латиницей.",
     BTN_ADD_GEO_FILE: "+ Добавить файл",
     BTN_ADD_GEO_URL: "+ Добавить ссылку",
     BTN_LOAD_FROM_FILE: "Загрузить из файла",
@@ -1499,8 +1653,11 @@ function initial(){
     awgRefreshLog();
     setInterval(awgRefreshLog, 2500);
     loadV2flyCategories();
-    initAutocomplete();
-    initAutocompleteIp();
+    var acSite = function(){ return v2flyList; }, acIp = function(){ return v2flyIpList; };
+    initAutocomplete('awg_geo_v2fly', acSite);
+    initAutocomplete('awg_geo_v2fly_ip', acIp);
+    initAutocomplete('awg_blk_v2fly', acSite);
+    initAutocomplete('awg_blk_v2fly_ip', acIp);
     checkForUpdate();
     loadGithubBadge();
     // After an update/install page reload (awgReload set the flag), bring the log into view so
@@ -1868,7 +2025,7 @@ function awgSettingsOverflow(obj, totalOnly){
         if(totalOnly) break;
         if(!obj.hasOwnProperty(k) || k.indexOf('awg_') !== 0) continue;
         var n = awgUtf8Len(obj[k]);
-        var cap = /^awg_(geo_|antifilter)/.test(k) ? AWG_CS_VALUE_MAX : Math.min(2999, 3037 - k.length);
+        var cap = /^awg_(geo_|antifilter|blk_)/.test(k) ? AWG_CS_VALUE_MAX : Math.min(2999, 3037 - k.length);
         if(n > cap) return { key: k, len: n, cap: cap };
     }
     var total = awgUtf8Len(JSON.stringify(obj));
@@ -1899,6 +2056,7 @@ function awgOverflowMsg(o){
         } else if(o.key === 'awg_clients') label = T('TBL_ROUTING_POLICY');
         else if(/^awg_(?:pf\d+_)?peer_allowedips$/.test(o.key)) label = T('TH_ALLOWED_IPS');
         else if(o.key === 'awg_watchdog_hosts') label = T('TH_TUNNEL_CHECK_ADDR');
+        else if(o.key.indexOf('awg_blk_') === 0 && BLK_F[o.key.slice(8)]) label = T(BLK_F[o.key.slice(8)]) + ' — ' + T('TBL_BLK');
     }
     return T('MSG_SETTING_TOO_LONG', label, o.len, cap);
 }
@@ -1923,6 +2081,7 @@ function awgOverflowBreakdown(obj, live){
         if((m = /^awg_geo_(?:(\d+)_)?(?:v2fly|v2fly_ip|custom_domains|custom_ips|custom_files|custom_urls|mode|exc_domains|exc_ips|exc_files|exc_urls)$/.exec(k)) ||
            (m = /^awg_antifilter(?:_(\d+))?_lists$/.exec(k))){ add('geo' + (m[1] ? parseInt(m[1], 10) : 1), n); continue; }
         if(k === 'awg_clients'){ add('clients', n); continue; }
+        if(k.indexOf('awg_blk_') === 0){ add('blk', n); continue; }
         if(k.indexOf('awg_') === 0){ add('awg', n); continue; }
         if(k.indexOf('awgs_') === 0){ add('srv', n); continue; }
         add('other', n);
@@ -1942,6 +2101,7 @@ function awgOverflowBreakdown(obj, live){
             var gi = geoPolicyIndexById(parseInt(id.slice(3), 10));
             lines.push(T('OVF_GEO', gi !== -1 ? geoDecodeName(geoPolicies[gi].name) : id.slice(3), g.n));
         } else if(id === 'clients') lines.push(T('OVF_CLIENTS', g.n));
+        else if(id === 'blk') lines.push(T('OVF_BLK', g.n));
         else if(id === 'awg') lines.push(T('OVF_AWG_OTHER', g.n));
         else if(id === 'srv') lines.push(T('OVF_SERVER', g.n));
         else lines.push(T('OVF_OTHER_ADDONS', g.n));
@@ -3198,6 +3358,7 @@ function applyConfig(actionScript, o){
     // registry. geoSerializePolicies captures the visible tab first and validates the files
     // budget; bail (no submit) if it's exceeded.
     if(!geoSerializePolicies()){ rollback(); return false; }
+    var adds = awgAnAdds;
     custom_settings.awg_geo_autoupdate = document.getElementById('geo_autoupdate').checked ? '1' : '0';
     custom_settings.awg_block_ipv6_dns = document.getElementById('awg_block_ipv6_dns').checked ? '1' : '0';
     custom_settings.awg_no_dns_intercept = document.getElementById('awg_no_dns_intercept').checked ? '1' : '0';
@@ -3268,6 +3429,7 @@ function applyConfig(actionScript, o){
             // saved just now gets its «Switch to» (D8).
             pfRenderBar(true);
             updateFirstRun();
+            awgAnSaved(adds);
             if(sw && res !== 'truncated'){
                 // The pointer is in the store: show the target in the form and follow the switch
                 // in the guarded transition (P13 — it resolves on the NEW connection only, and
@@ -3477,6 +3639,7 @@ function geoCaptureActive(){
     p.excUrls = serializeGeoUrls('exc');
     // The rows now hold what survived (partial line already dropped at render): nothing is "cut" anymore.
     p.filesCut = p.excFilesCut = p.urlsCut = p.excUrlsCut = false;
+    geoRenderExcCount();
 }
 // Render the active policy object into the visible panel fields.
 function geoRenderActive(){
@@ -3500,6 +3663,7 @@ function geoRenderActive(){
     loadGeoFiles(p.excFiles, 'exc', p.excFilesCut);
     loadGeoUrls(p.excUrls, 'exc', p.excUrlsCut);
     updateGeoModeHint();
+    geoRenderExcCount();
 }
 // Swap the mode hint text to match the selected include/exclude radio.
 function updateGeoModeHint(){
@@ -3670,9 +3834,7 @@ function geoNormUrlsB64(b64){
 // showing the offending tab) when a policy's files can't fit the firmware store or a URL is bad.
 function geoSerializePolicies(){
     geoCaptureActive();
-    var gp, p, suf, si, bad;
-    var sufs = ['v2fly','v2fly_ip','custom_domains','custom_ips','custom_files','custom_urls','antifilter_lists',
-                'mode','exc_domains','exc_ips','exc_files','exc_urls'];
+    var gp, p, si, bad;
     // Files are stored as ONE settings value per tab and channel, and the firmware cuts a value
     // at ~3000 bytes (see AWG_CS_*): refuse here, naming the tab, instead of saving a list that
     // comes back cut mid-line (the pre-1.5.24 «files don't save» report).
@@ -3694,10 +3856,26 @@ function geoSerializePolicies(){
             return false;
         }
     }
+    bad = geoBadUrl(serializeGeoUrls('blk'));
+    if(bad){
+        document.getElementById('awg_blk_box').open = true;
+        alert(T('MSG_BLK_URL_BAD', T('TBL_BLK'), bad));
+        return false;
+    }
+    geoFold(custom_settings);
+    blkFold(custom_settings);
+    // The whole-store limits (other long fields, the 8 KB total) are checked by the callers right
+    // before they POST, once every other setting has been folded in (awgSettingsOverflow).
+    return true;
+}
+// The model -> the keys of a settings object (the store, or a copy to measure: geoTry).
+function geoFold(o){
+    var gp, p, si, sufs = ['v2fly','v2fly_ip','custom_domains','custom_ips','custom_files','custom_urls','antifilter_lists',
+                'mode','exc_domains','exc_ips','exc_files','exc_urls'];
     // Empty fields are deleted rather than stored as '' (the page never reads an empty value back,
     // the backend treats empty == missing, and every byte counts against the shared 8 KB cap);
     // mode 'vpn' is the default on both sides, so only 'direct' is stored.
-    var put = function(k, v){ if(v) custom_settings[k] = v; else delete custom_settings[k]; };
+    var put = function(k, v){ if(v) o[k] = v; else delete o[k]; };
     for(gp=0; gp<geoPolicies.length; gp++){
         p = geoPolicies[gp];
         put(geoKeyJs(p.id,'v2fly'), p.v2fly);
@@ -3713,20 +3891,17 @@ function geoSerializePolicies(){
         put(geoKeyJs(p.id,'exc_files'), p.excFiles);
         put(geoKeyJs(p.id,'exc_urls'), p.excUrls);
     }
-    custom_settings.awg_geo_policies = geoPolicies.map(function(x){ return x.id + ':' + x.name; }).join(';');
+    o.awg_geo_policies = geoPolicies.map(function(x){ return x.id + ':' + x.name; }).join(';');
     // Free the settings budget: drop the keys of policies that existed at load but were removed.
     for(var li=0; li<geoLoadedIds.length; li++){
         var oid = geoLoadedIds[li];
         if(geoPolicyIndexById(oid) === -1){
-            for(si=0; si<sufs.length; si++) delete custom_settings[geoKeyJs(oid,sufs[si])];
+            for(si=0; si<sufs.length; si++) delete o[geoKeyJs(oid,sufs[si])];
         }
     }
-    // The whole-store limits (other long fields, the 8 KB total) are checked by the callers right
-    // before they POST, once every other setting has been folded in (awgSettingsOverflow).
-    return true;
 }
 
-// Populate the analyzer modal's "add to geo policy" picker (placeholder + one per policy),
+// Populate the analyzer modal's "add to" picker (placeholder + one per policy),
 // preserving the current selection if it still exists.
 function geoFillAnalyzePicker(){
     var sel = document.getElementById('awg_an_policy');
@@ -3739,29 +3914,226 @@ function geoFillAnalyzePicker(){
     sel.innerHTML = h;
     if(prev && geoPolicyIndexById(parseInt(prev, 10)) !== -1) sel.value = prev; else sel.value = '';
 }
-// Merge comma-separated items into an existing CSV string (case-insensitive dedup).
-function geoMergeCsv(existing, items){
-    var have = {}, out = [], added = 0, i;
-    var cur = String(existing || '').split(',').map(function(s){ return s.trim(); }).filter(function(s){ return s; });
-    for(i=0;i<cur.length;i++){ have[cur[i].toLowerCase()] = true; out.push(cur[i]); }
-    for(i=0;i<items.length;i++){
-        var it = String(items[i]).trim(); if(!it) continue;
-        var lk = it.toLowerCase(); if(have[lk]) continue;
-        have[lk] = true; out.push(it); added++;
-    }
-    return { value: out.join(','), added: added };
+// === What the analyzer adds, and where ===================================================
+// Small helpers over the comma lists of the "own domains / own IPs" fields.
+function csvArr(s){ return String(s || '').split(/[\s,]+/).filter(function(x){ return x; }); }
+// One entry in the form in which two are compared: the router reads "*.site.com", "||site.com^" and
+// "site.com" alike, and "1.2.3.4/32" as "1.2.3.4".
+function csvKey(v){ return v.toLowerCase().replace(/^(\|\||full:|domain:)|\^.*$/g, '').replace(/^[*+]?\./, '').replace(/\.$/, '').replace(/\/32$/, ''); }
+// Take every copy of v out of arr. Was there one?
+function csvDrop(arr, v){
+    var n = arr.length, k = csvKey(v);
+    for(var i = n - 1; i >= 0; i--) if(csvKey(arr[i]) === k) arr.splice(i, 1);
+    return arr.length !== n;
 }
-// Add captured domains/IPs into one policy's custom-domains/IPs (used by the analyzer).
-function geoAddToPolicy(pidx, domains, ips){
-    if(pidx < 0 || pidx >= geoPolicies.length) return { nDom:0, nIp:0 };
-    geoCaptureActive();   // don't lose unsaved edits in the visible tab
-    var p = geoPolicies[pidx];
-    var rd = geoMergeCsv(p.customDomains, domains);
-    var ri = geoMergeCsv(p.customIps, ips);
-    p.customDomains = rd.value;
-    p.customIps = ri.value;
-    if(pidx === geoActiveIdx) geoRenderActive();   // reflect into the visible fields
-    return { nDom: rd.added, nIp: ri.added };
+function urlArr(b64){ try { return decodeURIComponent(escape(atob(b64 || ''))).split('\n').filter(function(x){ return x; }); } catch(e){ return []; } }
+function urlB64(arr){ return arr.length ? btoa(unescape(encodeURIComponent(arr.join('\n')))) : ''; }
+// Every word in the own files of a policy (name,base64;…), comments aside.
+function geoFileWords(v){
+    return csvArr(String(v || '').split(';').map(function(f){ return urlArr(f.split(',')[1]).join('\n').replace(/#.*/g, ''); }).join('\n')).map(csvKey);
+}
+// 'a.b.c.d/nn' -> [network as a number, prefix length], or null if it is not one.
+function cidrBase(n, len){ var s = Math.pow(2, 32 - len); return Math.floor(n / s) * s; }
+function cidrParse(c){
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(c || ''), n = 0, len;
+    if(!m) return null;
+    for(var i = 1; i < 5; i++){ if(+m[i] > 255) return null; n = n * 256 + +m[i]; }
+    len = m[5] === undefined ? 32 : +m[5];
+    return (len < 1 || len > 32) ? null : [cidrBase(n, len), len];
+}
+// Does network b hold the whole of a?
+function cidrIn(a, b){
+    var x = cidrParse(a), y = cidrParse(b);
+    return !!(x && y && y[1] <= x[1] && cidrBase(x[0], y[1]) === y[0]);
+}
+// The entry of arr that holds c, or ''.
+function cidrCover(c, arr){ for(var i = 0; i < arr.length; i++) if(cidrIn(c, arr[i])) return arr[i]; return ''; }
+// Which of two own lists has the last word on the name d? As in dnsmasq, the most exact entry.
+// {d: that entry, side: 'a'|'b'} or null.
+function domNearest(d, a, b){
+    var j;
+    a = a.map(csvKey); b = b.map(csvKey); d = csvKey(d);
+    while(d){
+        if(a.indexOf(d) !== -1) return { d: d, side: 'a' };
+        if(b.indexOf(d) !== -1) return { d: d, side: 'b' };
+        j = d.indexOf('.');
+        d = j < 0 ? '' : d.slice(j + 1);
+    }
+    return null;
+}
+
+// ---- Blocking (blackhole): ONE set of lists for the whole home, next to the policy tabs and not
+// among them. The router's DNS answers everybody the same, so a field in a policy would promise what
+// it cannot keep. ----
+var BLK_F = { v2fly: 'TH_GEOSITE_LISTS', v2fly_ip: 'TH_GEOIP_LISTS', domains: 'TH_CUSTOM_DOMAINS',
+              ips: 'TH_CUSTOM_IPS', allow: 'TH_BLK_ALLOW', urls: 'TH_GEO_URLS' };
+function blkEl(f){ return document.getElementById('awg_blk_' + f); }
+function blkLoad(){
+    for(var f in BLK_F) if(f !== 'urls') blkEl(f).value = (custom_settings['awg_blk_' + f] || '').replace(/["']/g, '');
+    blkEl('off').checked = custom_settings.awg_blk_off === '1';
+    var u = custom_settings.awg_blk_urls || '';
+    loadGeoUrls(geoNormUrlsB64(u), 'blk', u.length >= 2999);
+}
+// What people type or paste for a site: "https://сайт.рф/page" -> xn--80aswg.xn--p1ai.
+function blkName(x){
+    if(/^[\w.*+|^-]*$/.test(x) || /^[\d.]+\//.test(x)) return x;
+    try { var h = new URL(/:\/\//.test(x) ? x : 'http://' + x.replace(/^[*+]?\./, '')).hostname; return h.indexOf('.') > 0 ? h : x; } catch(e){ return x; }
+}
+// The section -> the keys of a settings object (the store, or a copy to measure: geoTry).
+function blkFold(o){
+    for(var f in BLK_F){
+        var v = f === 'urls' ? serializeGeoUrls('blk') : awgCsv('awg_blk_' + f), w;
+        if(/^(domains|ips|allow)$/.test(f) && (w = v.split(',').map(blkName).join(',')) !== v) blkEl(f).value = (v = w).replace(/,/g, ', ');
+        if(v) o['awg_blk_' + f] = v; else delete o['awg_blk_' + f];
+    }
+    if(blkEl('off').checked) o.awg_blk_off = '1'; else delete o.awg_blk_off;
+}
+// What is in force: next to the title of the section. What is wrong with it: a line inside.
+function blkRenderStats(s){
+    var cnt = document.getElementById('awg_blk_cnt'), note = document.getElementById('awg_blk_note');
+    if(!cnt || !note) return;
+    var b = (s && s.blk) || {}, lists = false, t = '', w = [], f;
+    for(f in BLK_F) if(f !== 'allow' && custom_settings['awg_blk_' + f]) lists = true;
+    if(lists){
+        f = csvArr((custom_settings.awg_blk_domains || '') + ',' + (custom_settings.awg_blk_ips || '')).filter(function(x){
+            return !cidrParse(x) && !/^[\d.]+-[\d.]+$/.test(x) && !awgCleanDomain(csvKey(x));      // the router reads a range as well
+        });
+        if(f.length) w.push(T('BLK_BAD', f.slice(0, 5).join(', ') + (f.length > 5 ? '…' : ''), T('TH_GEOSITE_LISTS')));
+        if(custom_settings.awg_blk_off === '1') t = T('BLK_PAUSED');
+        else if(!s || !s.running) t = T('BLK_STOPPED');
+        else if(b.dom === undefined) t = T('BLK_PENDING');
+        else {
+            t = T('BLK_CNT', b.dom, b.ip || 0);
+            if(/dom/.test(b.err)) w.push(T('BLK_ERR_DOM'));
+            if(/ip/.test(b.err)) w.push(T('BLK_ERR_IP'));
+            if(b.miss > 0) w.push(T(b.load || s.geo_busy === true ? 'BLK_LOADING' : 'BLK_MISS', b.miss, T(s.geo_downloaded === false ? 'BTN_GEO_DOWNLOAD' : 'BTN_GEO_UPDATE_NOW')));
+            if(b.left > 0) w.push(T('BLK_LEFT', b.cap));
+            if(s.agh && b.dom > 0) w.push(T('BLK_AGH'));
+        }
+    }
+    cnt.textContent = t ? ' · ' + (w.length ? '⚠ ' : '') + t : '';
+    note.innerHTML = w.map(escHtml).join('<br>');
+    note.style.display = w.length ? '' : 'none';
+}
+// The section's own entries as arrays, and back. A field that does not change keeps its line breaks.
+function blkGet(){ return { d: csvArr(blkEl('domains').value), i: csvArr(blkEl('ips').value), a: csvArr(blkEl('allow').value), u: urlArr(serializeGeoUrls('blk')) }; }
+function blkPut(b){
+    var set = function(f, arr){ if(csvArr(blkEl(f).value).join() !== arr.join()) blkEl(f).value = arr.join(','); };
+    set('domains', b.d); set('ips', b.i); set('allow', b.a);
+    if(urlArr(serializeGeoUrls('blk')).join('\n') !== b.u.join('\n')) loadGeoUrls(urlB64(b.u), 'blk');
+}
+
+// `it` below = what is to be added (awgAnItems): {doms, ips, url, now, adr, by, blk}.
+
+// Block it. An exact "Never block" entry gives way. {nDom,nIp,nUrl,had,shade} or {over}: nothing changed.
+function blkAddItems(it){
+    geoCaptureActive();
+    var b = blkGet(), r = { nDom: 0, nIp: 0, nUrl: 0, had: 0, shade: [] };
+    it.doms.forEach(function(x){
+        var moved = csvDrop(b.a, x), near = domNearest(x, b.d, b.a), has = near && near.side === 'a';
+        if(!has) b.d.push(x);
+        if(has && !moved) r.had++; else r.nDom++;
+    });
+    it.ips.forEach(function(x){
+        var moved = csvDrop(b.a, x), has = cidrCover(x, b.i), over = cidrCover(x, b.a);
+        if(!has) b.i.push(x);
+        if(has && !moved) r.had++; else r.nIp++;
+        if(over) r.shade.push([x, over]);       // among addresses "Never block" always wins
+    });
+    if(it.url){ if(b.u.indexOf(it.url) !== -1) r.had++; else { b.u.push(it.url); r.nUrl++; } }
+    r.over = geoTry(null, b);
+    return r;
+}
+// Open again whatever of `it` is blocked, in b (blkGet): an own entry for exactly this goes away; what
+// a parent, a subnet or a list blocks gets a word of its own in "Never block". How many were opened.
+function blkFree(b, it){
+    var n = it.url && csvDrop(b.u, it.url) ? 1 : 0;
+    var any = function(f){ return !!(b.u.length || blkEl(f).value.replace(/[\s,]/g, '')); }, lists = any('v2fly'), ipLists = any('v2fly_ip');
+    it.doms.forEach(function(x){
+        var own = csvDrop(b.d, x), near = domNearest(x, b.d, b.a), now = it.now[x] || {}, by = it.by[x] || [], hit = own;
+        var open = near && near.side === 'b';                       // allowed already (perhaps not applied yet)
+        if((near && near.side === 'a') || (now.self && !open && (!own || lists))){ b.a.push(x); hit = true; }
+        by.forEach(function(ip){ if(addr(ip, true)) hit = true; });       // its addresses are blocked, not the name
+        if(hit) n++;
+    });
+    // (it.blk: a whole subnet was picked, and own entries inside it would stay blocked without that word.)
+    function addr(x, blocked){
+        var own = csvDrop(b.i, x);
+        if((cidrCover(x, b.i) || it.blk || (blocked && (!own || ipLists))) && !cidrCover(x, b.a)){ b.a.push(x); return true; }
+        return own;
+    }
+    it.ips.forEach(function(x){ if(addr(x, (it.now[x] || {}).block)) n++; });
+    return n;
+}
+function blkUnblockItems(it){
+    geoCaptureActive();
+    var b = blkGet(), r = { unblk: blkFree(b, it) };
+    r.over = geoTry(null, b);
+    return r;
+}
+
+// Add to policy p by OUTCOME ('vpn' | 'direct'): its lists do what the mode says, its pointwise
+// exclusions the opposite. An entry lives in one of the two, so the exact same one moves over from the
+// other. Whoever says where something has to go wants it open: it is unblocked as well.
+// {ch,nDom,nIp,nUrl,had,moved,unblk,shade} or {over}: nothing changed.
+var GEO_CH = { inc: { d: 'customDomains', i: 'customIps', u: 'urls' }, exc: { d: 'excDomains', i: 'excIps', u: 'excUrls' } };
+function geoAddItems(p, out, it){
+    geoCaptureActive();   // the unsaved edits of the visible tab first, its mode included
+    var ch = (p.mode === 'direct' ? 'direct' : 'vpn') === out ? 'inc' : 'exc', F = GEO_CH[ch], O = GEO_CH[ch === 'inc' ? 'exc' : 'inc'];
+    var r = { ch: ch, nDom: 0, nIp: 0, nUrl: 0, had: 0, moved: 0, shade: [] }, b = blkGet(), set = {};
+    var d = csvArr(p[F.d]), ips = csvArr(p[F.i]), u = urlArr(p[F.u]), od = csvArr(p[O.d]), oips = csvArr(p[O.i]), ou = urlArr(p[O.u]), m, has;
+    // An exclusion of the very same name wins, and so does one that holds the address. Those in the own
+    // files count too (what is behind a link is not known here).
+    var xf = ch === 'inc' ? geoFileWords(p.excFiles) : [];
+    function shade(x, a){
+        var o = ch === 'inc' ? cidrCover(a, oips) : '', f = o ? '' : a === x && xf.indexOf(csvKey(x)) !== -1 ? x : cidrCover(a, xf);
+        if(o || f) r.shade.push([x, o || f + ' (' + T('TH_GEO_FILES') + ')']);
+        return o || f;
+    }
+    it.doms.forEach(function(x){
+        var moved = csvDrop(od, x), near = domNearest(x, d, od);
+        // A parent on the same list covers it, unless its row says otherwise: a downloaded list that
+        // names this very subdomain beats a parent typed by hand (the most exact entry wins).
+        var other = (it.now[x] || {})[out === 'vpn' ? 'direct' : 'vpn'];
+        var has = near && near.side === 'a' && (near.d === x || !other);
+        if(!has) d.push(x);
+        if(moved) r.moved++; else if(has) r.had++; else r.nDom++;
+        if(!shade(x, x)) ((it.adr || {})[x] || []).some(function(a){ return shade(x, a); });
+    });
+    it.ips.forEach(function(x){
+        var moved = csvDrop(oips, x), has = cidrCover(x, ips);
+        if(!has) ips.push(x);
+        if(moved) r.moved++; else if(has) r.had++; else r.nIp++;
+        shade(x, x);
+    });
+    if(it.url){
+        m = csvDrop(ou, it.url); has = u.indexOf(it.url) !== -1;
+        if(!has) u.push(it.url);
+        if(m) r.moved++; else if(has) r.had++; else r.nUrl++;
+    }
+    r.unblk = blkFree(b, it);
+    set[F.d] = d.join(','); set[F.i] = ips.join(','); set[F.u] = urlB64(u); set[O.d] = od.join(','); set[O.i] = oips.join(','); set[O.u] = urlB64(ou);
+    r.over = geoTry(p, b, set);
+    if(geoPolicies[geoActiveIdx] === p) geoRenderActive();
+    return r;
+}
+// Put the fields `set` into policy p (if any) and b into the block section, unless the settings store
+// has no room for them: then all of it stays as it was, and the answer is awgSettingsOverflow's.
+function geoTry(p, b, set){
+    var old = {}, b0 = blkGet(), k, over;
+    for(k in set){ old[k] = p[k]; p[k] = set[k]; }
+    blkPut(b);
+    var o = awgSettingsSnapshot();
+    geoFold(o); blkFold(o);
+    if((over = awgSettingsOverflow(o))){ for(k in old) p[k] = old[k]; blkPut(b0); }
+    return over;
+}
+// How much there is under "Pointwise exclusions", next to its title: the block is folded.
+function geoRenderExcCount(){
+    var el = document.getElementById('awg_exc_cnt'), p = geoPolicies[geoActiveIdx];
+    if(!el || !p) return;
+    var n = csvArr(p.excDomains).length + csvArr(p.excIps).length + urlArr(p.excUrls).length + (p.excFiles ? p.excFiles.split(';').length : 0);
+    el.textContent = n ? ' · ' + T('GEO_CNT', n) : '';
 }
 
 // === GeoIP / GeoSite ===
@@ -3771,6 +4143,7 @@ function loadGeoSettings(){
     // the tab bar and every policy dropdown. Per-policy fields (GeoIP/GeoSite/GeoCustom/
     // Antifilter) are filled by geoRenderActive for the active tab.
     geoHydratePolicies();
+    blkLoad();
     geoRenderActive();
     geoRenderTabs();
     refreshPolicyDropdowns();
@@ -3836,6 +4209,7 @@ function updateGeoLists(){
     // Capture the geo policies (incl. a just-added tab + unsaved active-tab edits) into
     // custom_settings, so the backend downloads the CURRENT matrix, not the last-Applied one.
     if(!geoSerializePolicies()){ awgSettingsRestore(snap); return; }
+    var adds = awgAnAdds;
     // Carry the current "download via VPN" choice even without a prior Apply.
     syncViaVpnToggles();
     // A normal settings save (awgSave): same store-limit guard and live-store check as Apply — an
@@ -3851,6 +4225,7 @@ function updateGeoLists(){
             awgSetGeoBusy(true);
         },
         done: function(res, info){
+            if(/^(un)?verified/.test(res)) awgAnSaved(adds);
             if(res === 'verified' || res === 'unverified') return;
             if(res === 'verified-late'){ awgShowAck(T('ACK_SAVED_BUSY'), true); return; }
             if(res === 'unknown' || res === 'truncated'){ awgSaveNotify(res, info); return; }
@@ -4300,7 +4675,7 @@ var awgAnalyzeIp = '';
 var awgAnalyzeActive = false;
 var awgAnalyzeTimer = null;
 var awgAnalyzePrevFocus = null;
-var awgAnalyzeSel = {};   // checked-row map (key -> {dom, ip}); survives the 1.5 s re-render
+var awgAnalyzeSel = {};   // checked-row map (key -> awgAnRow); survives the 1.5 s re-render
 
 function awgPolicyLabel(p){
     if(p === 'vpn_all') return T('OPT_VPN_ALL');
@@ -4316,6 +4691,7 @@ function awgVerdictInfo(v){
     if(v === 'vpn')     return { cls:'vpn',     label:T('VERDICT_VPN') };
     if(v === 'geo')     return { cls:'geo',     label:T('VERDICT_GEO') };
     if(v === 'pending') return { cls:'pending', label:T('VERDICT_PENDING') };
+    if(v === 'block')   return { cls:'block',   label:T('VERDICT_BLOCK') };
     return                { cls:'direct',  label:T('VERDICT_DIRECT') };
 }
 function awgRowOf(el){
@@ -4407,8 +4783,10 @@ function awgOpenAnalyze(btn){
     if(polBox) polBox.textContent = awgPolicyLabel(polEl ? polEl.value : '');
     // Seed the "add to geo policy" picker: default to the device's OWN geo policy if it's on
     // one; otherwise leave it on the placeholder so the user must choose before adding.
+    geoCaptureActive();   // the mode set in the visible tab decides what the hint below says
     geoFillAnalyzePicker();
     var devRef = polEl ? polEl.value : '';
+    awgAnDevRef = devRef; awgAnDevName = name || ip;
     var anSel = document.getElementById('awg_an_policy');
     if(anSel){
         if(devRef && devRef.indexOf('vpn_geo') === 0 && geoPolicyIndexById(geoRefId(devRef)) !== -1)
@@ -4416,10 +4794,12 @@ function awgOpenAnalyze(btn){
         else
             anSel.value = '';
     }
+    awgAnHint();
     var rows = document.getElementById('awg_analyze_rows');
     if(rows) rows.innerHTML = '';
     awgAnalyzeSel = {};   // fresh selection per modal session
-    awgAnalyzeClearAck();
+    awgAnTouched = null;
+    awgAnReset();
     awgAnalyzeSyncSelAll();
     awgAnalyzeActive = false;
     awgAnalyzeSetToggle(false);
@@ -4467,6 +4847,7 @@ function awgAnalyzeStart(){
         onSubmit: function(){
             submitted = true;
             awgAnalyzeActive = true;
+            awgAnalyzeSel = {}; awgAnReset();   // the ticks belong to the rows that go away now
             awgAnalyzeSetToggle(true);
             var rows = document.getElementById('awg_analyze_rows');
             if(rows) rows.innerHTML = '';
@@ -4559,7 +4940,7 @@ function awgAnalyzeRender(data){
         html += '<tr>' +
             '<td style="text-align:center;"><input type="checkbox" class="awg-an-cb"' + cbChecked +
                 ' data-key="' + escHtml(rk) + '" data-dom="' + escHtml(String(e.name || '')) + '" data-ip="' + escHtml(String(e.ip || '')) +
-                '" onclick="awgAnalyzeCbToggle(this);"></td>' +
+                '" data-ips="' + escHtml(String(e.ips || '')) + '" data-v="' + escHtml(String(e.verdict || '')) + '" onclick="awgAnalyzeCbToggle(this);"></td>' +
             '<td class="awg-an-mono">' + escHtml(String(e.t || '')) + '</td>' +
             '<td>' + req + '</td>' +
             '<td class="awg-an-mono">' + dest + '</td>' +
@@ -4594,6 +4975,7 @@ function awgOwnerIsPublic(ip){
     if(a === 172 && b >= 16 && b <= 31) return false;
     if(a === 169 && b === 254) return false;
     if(a === 100 && b >= 64 && b <= 127) return false;     // CGNAT
+    if(a === 198 && (b === 18 || b === 19)) return false;  // made-up addresses of a proxy (fake IP)
     if(a >= 224) return false;                             // multicast / reserved
     return true;
 }
@@ -4700,15 +5082,6 @@ function awgOwnerLsSaveSoon(){
     if(awgOwnerSaveTimer) return;
     awgOwnerSaveTimer = setTimeout(function(){ awgOwnerSaveTimer = null; awgOwnerLsSave(); awgAsnLsSave(); }, 1500);
 }
-// Click an owner -> add its network to the selected policy's custom IPs. Plain click adds the
-// announced prefix that CONTAINS this IP (targeted — catches the provider's rotating IPs in that
-// block, e.g. a CDN); Shift-click adds EVERY IPv4 prefix of the AS, behind a count confirm so an
-// Amazon-scale AS can't be added by accident. Prefixes come from RIPEstat (browser-side, CORS).
-function awgOwnerTargetPidx(){
-    var picker = document.getElementById('awg_an_policy');
-    var pid = picker ? parseInt(picker.value, 10) : NaN;
-    return isNaN(pid) ? -1 : geoPolicyIndexById(pid);
-}
 function awgOwnerRipe(url, cb){
     var x = new XMLHttpRequest();
     x.open('GET', url, true);
@@ -4716,34 +5089,6 @@ function awgOwnerRipe(url, cb){
     x.onload = function(){ var d = null; try { d = JSON.parse(x.responseText); } catch(e){} cb(d); };
     x.onerror = x.ontimeout = function(){ cb(null); };
     x.send();
-}
-function awgOwnerClick(ip, ev){
-    if(ev && ev.stopPropagation) ev.stopPropagation();
-    var c = awgOwnerCache[ip];
-    if(!c || c.t !== 'ok') return;
-    var pidx = awgOwnerTargetPidx();
-    if(pidx === -1){ awgAnalyzeShowAck(T('ANALYZE_NEED_POLICY'), false); return; }
-    if(ev && ev.shiftKey){
-        if(!c.asn){ awgAnalyzeShowAck(T('OWNER_NO_ASN'), false); return; }
-        awgAnalyzeShowAck(T('OWNER_LOOKING'), true);
-        awgOwnerRipe('https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS' + encodeURIComponent(c.asn), function(d){
-            var pfx = [], a = (d && d.data && d.data.prefixes) || [], i;
-            for(i = 0; i < a.length; i++){ if(a[i].prefix && a[i].prefix.indexOf(':') < 0) pfx.push(a[i].prefix); }
-            if(!pfx.length){ awgAnalyzeShowAck(T('OWNER_NO_PREFIX'), false); return; }
-            if(!confirm(T('OWNER_CONFIRM_AS', c.v, 'AS' + c.asn, pfx.length))){ awgAnalyzeClearAck(); return; }
-            var res = geoAddToPolicy(pidx, [], pfx);
-            awgAnalyzeShowAck(T('OWNER_ADDED_AS', res.nIp, 'AS' + c.asn), true);
-        });
-    } else {
-        awgAnalyzeShowAck(T('OWNER_LOOKING'), true);
-        awgOwnerRipe('https://stat.ripe.net/data/network-info/data.json?resource=' + encodeURIComponent(ip), function(d){
-            var cidr = (d && d.data && d.data.prefix) || '';
-            if(!cidr){ awgAnalyzeShowAck(T('OWNER_NO_PREFIX'), false); return; }
-            if(!confirm(T('OWNER_CONFIRM_NET', c.v, cidr))){ awgAnalyzeClearAck(); return; }
-            var res = geoAddToPolicy(pidx, [], [cidr]);
-            awgAnalyzeShowAck(T('OWNER_ADDED_NET', cidr, res.nIp), true);
-        });
-    }
 }
 // AS IPv4-prefix count for the owner tooltip — so the scale of an AS is visible BEFORE Shift-click
 // (e.g. Amazon = 1000+ prefixes vs a small provider = a couple dozen). Cached per ASN (not per IP),
@@ -4828,27 +5173,28 @@ function awgCloseAnalyze(){
     if(m) m.style.display = 'none';
     document.removeEventListener('keydown', awgAnalyzeKeydown);
     if(awgAnalyzePrevFocus){ try { awgAnalyzePrevFocus.focus(); } catch(e){} awgAnalyzePrevFocus = null; }
+    awgAnReset();          // a lookup still under way is nobody's business any more
+    awgAnReveal();
 }
 function awgAnalyzeKeydown(e){ if(e.key === 'Escape' || e.keyCode === 27) awgCloseAnalyze(); }
 
-// ---- Analyzer selection → «Свои домены» / «Свои IP» ----
-// Tick rows in the analyzer, then "Add selected" pushes each row's domain (if it has one,
-// else its IP) into the custom-domains / custom-IPs fields, deduped. Selection lives in
-// awgAnalyzeSel so it survives the 1.5 s poll re-render.
+// ---- Analyzer selection ----
+// The ticks live in awgAnalyzeSel, so that they survive the 1.5 s poll re-render. What is done with
+// them: "Analyzer → lists" below.
 function awgAnalyzeCbToggle(cb){
     var k = cb.getAttribute('data-key');
-    if(cb.checked){ awgAnalyzeSel[k] = { dom: cb.getAttribute('data-dom') || '', ip: cb.getAttribute('data-ip') || '' }; }
-    else { delete awgAnalyzeSel[k]; }
+    if(cb.checked) awgAnalyzeSel[k] = awgAnRow(cb); else delete awgAnalyzeSel[k];
     awgAnalyzeSyncSelAll();
+    awgAnReset();
 }
 function awgAnalyzeToggleAll(master){
     var cbs = document.querySelectorAll('#awg_analyze_rows .awg-an-cb');
     for(var i = 0; i < cbs.length; i++){
         cbs[i].checked = master.checked;
         var k = cbs[i].getAttribute('data-key');
-        if(master.checked){ awgAnalyzeSel[k] = { dom: cbs[i].getAttribute('data-dom') || '', ip: cbs[i].getAttribute('data-ip') || '' }; }
-        else { delete awgAnalyzeSel[k]; }
+        if(master.checked) awgAnalyzeSel[k] = awgAnRow(cbs[i]); else delete awgAnalyzeSel[k];
     }
+    awgAnReset();
 }
 function awgAnalyzeSyncSelAll(){
     var master = document.getElementById('awg_an_selall');
@@ -4859,21 +5205,11 @@ function awgAnalyzeSyncSelAll(){
     master.checked = (total > 0 && checked === total);
     master.indeterminate = (checked > 0 && checked < total);
 }
-function awgAnalyzeShowAck(msg, ok){
-    var el = document.getElementById('awg_an_ack');
-    if(!el) return;
-    el.textContent = msg;
-    el.className = 'awg-ack show ' + (ok ? 'ok' : 'err');
-}
-function awgAnalyzeClearAck(){
-    var el = document.getElementById('awg_an_ack');
-    if(el){ el.textContent = ''; el.className = 'awg-ack'; }
-}
 // Normalize a captured name to a routable domain, or '' if it's not one (e.g. a bare IP).
 function awgCleanDomain(s){
     s = String(s || '').trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '');
     if(!s || !/^[a-z0-9._-]+$/.test(s)) return '';
-    if(s.indexOf('.') < 0 || !/[a-z]/.test(s)) return '';   // need a dot + a letter (excludes IPs)
+    if(s.indexOf('.') < 0 || !/[a-z]/.test(s) || /\.arpa$/.test(s)) return '';   // need a dot + a letter (excludes IPs); no reverse lookups
     return s;
 }
 function awgCleanIp(s){
@@ -4882,50 +5218,311 @@ function awgCleanIp(s){
     if(s.indexOf(':') >= 0 && /^[0-9a-fA-F:.\/]+$/.test(s)) return s;       // IPv6
     return '';
 }
-// Append items to a comma/newline field, deduped case-insensitively against existing tokens.
-function awgMergeIntoField(id, items){
-    var el = document.getElementById(id);
-    if(!el) return 0;
-    var existing = String(el.value || '').split(/[,\n]/).map(function(s){ return s.trim(); }).filter(function(s){ return s; });
-    var seen = {};
-    for(var i = 0; i < existing.length; i++){ seen[existing[i].toLowerCase()] = true; }
-    var added = [];
-    for(var j = 0; j < items.length; j++){
-        var it = String(items[j]).trim();
-        if(!it) continue;
-        var lk = it.toLowerCase();
-        if(seen[lk]) continue;
-        seen[lk] = true;
-        added.push(it);
-    }
-    if(added.length){
-        var cur = String(el.value || '').replace(/\s+$/, '');
-        el.value = (cur ? cur + '\n' : '') + added.join('\n');
-    }
-    return added.length;
+// ---- Analyzer → lists -----------------------------------------------------------------
+// WHAT is about to be added is always spelled out in #awg_an_line, right above the buttons:
+//   awgAnPick === null                 the ticked rows as hosts (the name, or the IP where there is none)
+//   awgAnPick.nets = [{c, who, guess}] subnets: "take their subnets", or a click on an owner
+//   awgAnPick.url                      all networks of one owner as a link (too many for the settings store)
+// WHERE is asked by outcome (via VPN / direct / block), never by list: which list that is depends on
+// the policy's mode (geoAddItems).
+var awgAnPick = null;
+var awgAnSeq = 0;           // bumped by every tick, pick, open and close: the answer of an older lookup is dropped
+var awgAnDevRef = '';       // the policy of the device this window is open for…
+var awgAnDevName = '';      // …and its name
+var awgAnTouched = null;    // what awgAnReveal has to bring into view: {pid, ch, blk}
+var awgAnAdds = 0;          // how many times something was added: a save hides the note only if it carried all of it
+var awgNetCache = {};       // ip -> announced prefix ('' = not announced), for the life of the page
+var AWG_NET_PAR = 4, AWG_NET_MS = 9000;
+var AWG_AS_INLINE = 30;     // up to this many subnets of one owner go into the settings as text, more — as a link
+// The LAST one is what goes into the settings: for a raw.githubusercontent.com link the router tries
+// GitHub, then jsDelivr, then the proxies (fetch_with_mirrors); a jsDelivr link has no second try.
+var AWG_AS_SRC = ['https://cdn.jsdelivr.net/gh/ipverse/as-ip-blocks@master/as/', 'https://raw.githubusercontent.com/ipverse/as-ip-blocks/master/as/'];
+
+function awgAnLine(html, cls){
+    var el = document.getElementById('awg_an_line');
+    if(el){ el.innerHTML = html; el.className = 'awg-an-line' + (cls ? ' ' + cls : ''); }
 }
-function awgAnalyzeAddSelected(){
-    // Which geo policy do the selected requests go into? Default = the device's own policy
-    // (seeded on open); if none was pre-selected the user must pick a tab here first.
-    var picker = document.getElementById('awg_an_policy');
-    var pid = picker ? parseInt(picker.value, 10) : NaN;
-    var pidx = isNaN(pid) ? -1 : geoPolicyIndexById(pid);
-    if(pidx === -1){ awgAnalyzeShowAck(T('ANALYZE_NEED_POLICY'), false); return; }
-    var domains = [], ips = [];
-    for(var k in awgAnalyzeSel){
-        if(!awgAnalyzeSel.hasOwnProperty(k)) continue;
-        var sel = awgAnalyzeSel[k] || {};
-        var d = awgCleanDomain(sel.dom);
-        if(d){ domains.push(d); }
-        else { var ip = awgCleanIp(sel.ip); if(ip) ips.push(ip); }
+function awgAnalyzeShowAck(msg, ok){ awgAnLine(escHtml(msg), ok ? 'ok' : 'err'); }
+function awgAnLink(label, js){ return ' <button type="button" class="awg-link" onclick="' + js + '">' + escHtml(label) + '</button>'; }
+// How many addresses, for a subnet big enough to be surprised by; '' for the others.
+function awgAnNetSize(c){
+    var len = parseInt(c.split('/')[1] || '32', 10);
+    return len > 16 ? '' : T('AN_NET_SIZE', String(Math.pow(2, 32 - len)).replace(/\B(?=(\d{3})+(?!\d))/g, ' '));
+}
+// What a row (its checkbox) stands for.
+function awgAnRow(cb){
+    var g = function(a){ return cb.getAttribute('data-' + a) || ''; };
+    return { dom: g('dom'), ip: g('ip'), ips: g('ips'), v: g('v') };
+}
+// Is everything that is picked blocked now? Then the third button opens it again.
+function awgAnBlocked(){
+    if(awgAnPick) return !!awgAnPick.blk;
+    var n = 0;
+    for(var k in awgAnalyzeSel) if(awgAnalyzeSel.hasOwnProperty(k)){ if(awgAnalyzeSel[k].v !== 'block') return false; n++; }
+    return n > 0;
+}
+// Drop the pick, if any, and go back to the ticked rows; also the redraw after every tick.
+function awgAnReset(){ awgAnPick = null; awgAnSeq++; awgAnShow(); }
+function awgAnShow(){
+    var p = awgAnPick, h = [], b = document.getElementById('awg_an_block'), it, i, n, x;
+    if(b) b.value = T(awgAnBlocked() ? 'AN_BTN_UNBLOCK' : 'AN_BTN_BLOCK');
+    if(!p){
+        it = awgAnItems();
+        if(!it.doms.length && !it.ips.length) awgAnLine(escHtml(T('ANALYZE_NONE_SELECTED')), '');
+        else awgAnLine(escHtml(T('AN_HOSTS', it.doms.length, it.ips.length)) + awgAnLink(T('AN_TAKE_NETS'), 'awgAnTakeNets();'), 'sel');
+        return;
     }
-    if(!domains.length && !ips.length){ awgAnalyzeShowAck(T('ANALYZE_NONE_SELECTED'), false); return; }
-    var res = geoAddToPolicy(pidx, domains, ips);
-    awgAnalyzeShowAck(T('ANALYZE_ADDED_ACK', res.nDom, res.nIp), true);
-    awgAnalyzeSel = {};
-    var cbs = document.querySelectorAll('#awg_analyze_rows .awg-an-cb');
-    for(var ci = 0; ci < cbs.length; ci++) cbs[ci].checked = false;
-    awgAnalyzeSyncSelAll();
+    if(p.url) h.push(escHtml(T('AN_AS_URL', p.who, p.asn, p.n)));
+    else {
+        for(i = 0; i < p.nets.length && i < 8; i++){
+            n = p.nets[i]; x = [];
+            if(n.who) x.push(n.who);
+            if(awgAnNetSize(n.c)) x.push(awgAnNetSize(n.c));
+            if(n.guess) x.push(T('AN_NET_GUESS'));
+            h.push('<b>' + escHtml(n.c) + '</b>' + (x.length ? ' (' + escHtml(x.join(', ')) + ')' : ''));
+        }
+        if(p.nets.length > 8) h.push(escHtml(T('AN_NET_MORE', p.nets.length - 8)));
+        h = [T('AN_NETS', p.nets.length, h.join(', '))];
+        if(p.skip) h.push(escHtml(T('AN_NET_SKIP', p.skip)));
+        if(p.asn) h.push(awgAnLink(T('AN_AS_TAKE', p.asn), 'awgAnTakeAs(' + p.asn + ');'));
+    }
+    awgAnLine(h.join(' ') + awgAnLink(T('AN_CANCEL'), 'awgAnReset();'), 'sel');
+}
+// The line under the buttons: which list each outcome means in the chosen policy, or why adding there
+// would do nothing for this device.
+function awgAnHint(){
+    var el = document.getElementById('awg_an_hint'), sel = document.getElementById('awg_an_policy');
+    if(!el || !sel) return;
+    var p = geoPolicies[geoPolicyIndexById(parseInt(sel.value, 10))], dev = awgAnDevRef, warn = true, t;
+    if(dev === 'vpn_all') t = T('AN_WARN_ALL', T('OPT_GEO_MODE_DIRECT'));
+    else if(dev.indexOf('vpn_geo') !== 0) t = T('AN_WARN_DIR', T('OPT_GEO_MODE_VPN'));
+    else if(p && geoRef(p.id) !== dev) t = T('AN_WARN_OTHER', awgPolicyLabel(dev), geoDecodeName(p.name));
+    else {
+        warn = false;
+        t = p ? T(p.mode === 'direct' ? 'AN_HINT_EXC' : 'AN_HINT_INC', geoDecodeName(p.name)) : T('AN_HINT_NONE');
+    }
+    el.textContent = t;
+    el.style.color = warn ? '#f0ad4e' : '';
+}
+// What the buttons would add now: {doms, ips, url, now, adr, by, blk}. now[x] = where the rows of x go today
+// ({vpn|direct|block: 1}; self: it is the name that is blocked), adr[d] = the addresses of the name d,
+// by[d] = those that are blocked; blk = subnets that were taken for blocked rows.
+function awgAnItems(){
+    var r = { doms: [], ips: [], url: '', now: {}, adr: {}, by: {}, blk: false }, seen = {}, k, s, d, i;
+    if(awgAnPick){
+        r.blk = !!awgAnPick.blk;
+        if(awgAnPick.url) r.url = awgAnPick.url;
+        else for(i = 0; i < awgAnPick.nets.length; i++) r.ips.push(awgAnPick.nets[i].c);
+        return r;
+    }
+    for(k in awgAnalyzeSel){
+        if(!awgAnalyzeSel.hasOwnProperty(k)) continue;
+        s = awgAnalyzeSel[k]; d = awgCleanDomain(s.dom);
+        if(d){
+            if(!seen[d]){ seen[d] = 1; r.doms.push(d); r.now[d] = {}; r.adr[d] = []; }
+            r.now[d][s.v === 'geo' ? 'vpn' : s.v] = 1;
+            i = (s.ips || s.ip).split(',').filter(awgOwnerIsPublic);
+            r.adr[d] = r.adr[d].concat(i);
+            if(s.v === 'block'){ if(i.length) r.by[d] = (r.by[d] || []).concat(i); else r.now[d].self = 1; }
+        } else if((i = awgCleanIp(s.ip))){
+            if(!seen[i]){ seen[i] = 1; r.ips.push(i); r.now[i] = {}; }
+            r.now[i][s.v === 'geo' ? 'vpn' : s.v] = 1;
+        }
+    }
+    return r;
+}
+// "Take their subnets instead": a ticked NAME brings every address known for it, not only the one shown.
+function awgAnTakeNets(){
+    var cbs = document.querySelectorAll('#awg_analyze_rows .awg-an-cb'), want = {}, seen = {}, ips = [], skip = 0, k, s, d, i, a, hit;
+    for(k in awgAnalyzeSel){
+        if(!awgAnalyzeSel.hasOwnProperty(k)) continue;
+        s = awgAnalyzeSel[k]; d = awgCleanDomain(s.dom); a = [s.ip].concat(s.ips.split(',')); hit = false;
+        if(d && !want[d]){
+            want[d] = 1;
+            for(i = 0; i < cbs.length; i++){
+                var o = awgAnRow(cbs[i]);
+                if(awgCleanDomain(o.dom) === d) a = a.concat(o.ip, o.ips.split(','));
+            }
+        }
+        for(i = 0; i < a.length; i++) if(awgOwnerIsPublic(a[i])){ hit = true; if(!seen[a[i]]){ seen[a[i]] = 1; ips.push(a[i]); } }
+        if(!hit) skip++;
+    }
+    if(!ips.length){ awgAnalyzeShowAck(T('AN_NET_NONE'), false); return; }
+    awgAnTake(ips, skip, 0, awgAnBlocked(), true);
+}
+// An empty pick while the lookup runs: the buttons have nothing to add until it is there.
+function awgAnTake(ips, skip, asn, blk, ticks){
+    var seq = ++awgAnSeq;
+    awgAnPick = { nets: [], blk: blk };
+    awgAnLookup(ips, function(done, all){ if(seq === awgAnSeq) awgAnLine(escHtml(T('AN_LOOKING', done, all)), ''); }, function(nets, none){
+        if(seq !== awgAnSeq) return;          // the user went on, or closed the window
+        if(!nets.length){ awgAnReset(); awgAnalyzeShowAck(T('AN_NET_NONE'), false); return; }
+        awgAnPick = { nets: nets, skip: skip + none, asn: parseInt(asn, 10) || 0, blk: blk, ticks: ticks };
+        awgAnShow();
+    });
+}
+// ips → announced prefixes (RIPEstat), AWG_NET_PAR at a time. What has no answer after AWG_NET_MS
+// becomes its /24 and is marked as a guess; a net inside another one is dropped. cb(nets, notAnnounced).
+function awgAnLookup(ips, tick, cb){
+    var got = {}, q = ips.slice(), run = 0, left = ips.length, end = false, tm;
+    function put(ip, c, guess){
+        if(end || got[ip]) return;
+        got[ip] = { c: c, guess: guess, who: (awgOwnerCache[ip] && awgOwnerCache[ip].v) || '' };
+        left--;
+        tick(ips.length - left, ips.length);
+        if(!left) finish();
+    }
+    function finish(){
+        var out = [], none = 0;
+        end = true; clearTimeout(tm);
+        ips.forEach(function(ip){
+            var g = got[ip];
+            if(!g.c){ none++; return; }
+            if(cidrCover(g.c, out.map(function(o){ return o.c; }))) return;
+            out = out.filter(function(o){ return !cidrIn(o.c, g.c); });
+            out.push(g);
+        });
+        cb(out, none);
+    }
+    function guess(ip){ put(ip, ip.replace(/\.\d+$/, '.0/24'), true); }
+    function next(){ while(run < AWG_NET_PAR && q.length && !end) one(q.shift()); }
+    function one(ip){
+        if(awgNetCache[ip] !== undefined){ put(ip, awgNetCache[ip], false); return; }
+        run++;
+        awgOwnerRipe('https://stat.ripe.net/data/network-info/data.json?resource=' + encodeURIComponent(ip), function(d){
+            run--;
+            var c = d && d.data ? d.data.prefix : null, p = c && typeof c === 'string' ? cidrParse(c) : null;
+            if(c === ''){ awgNetCache[ip] = ''; put(ip, '', false); }          // an answer too: nobody announces it
+            else if(p && p[1] >= 8){ awgNetCache[ip] = c; put(ip, c, false); }
+            else guess(ip);
+            next();
+        });
+    }
+    tick(0, ips.length);
+    tm = setTimeout(function(){ ips.forEach(guess); }, AWG_NET_MS);
+    next();
+}
+// Every network of one owner: a ready, aggregated list per AS (ipverse/as-ip-blocks, CC0). RIPEstat's own
+// answer is up to 2.7 MB (Amazon), and its raw list never fits into the settings store.
+function awgAnTakeAs(asn){
+    var seq = ++awgAnSeq, blk = awgAnBlocked(), n = 0, who = 'AS' + asn, ip;
+    for(ip in awgOwnerCache) if(awgOwnerCache[ip].asn == asn){ who = awgOwnerCache[ip].v; break; }
+    awgAnPick = { nets: [], blk: blk };
+    awgAnLine(escHtml(T('AN_LOOKING', 0, 1)), '');
+    function fail(){
+        if(seq !== awgAnSeq) return;
+        if(++n < AWG_AS_SRC.length) go(); else { awgAnReset(); awgAnalyzeShowAck(T('AN_AS_FAIL', asn), false); }
+    }
+    function go(){
+        var file = asn + '/ipv4-aggregated.txt', x = new XMLHttpRequest();
+        x.open('GET', AWG_AS_SRC[n] + file, true);
+        x.timeout = 8000;
+        x.onload = function(){
+            if(seq !== awgAnSeq) return;
+            var a = x.status === 200 ? x.responseText.split('\n').map(function(l){ return l.trim(); }).filter(cidrParse) : [];
+            if(!a.length){ fail(); return; }
+            awgAnPick = a.length <= AWG_AS_INLINE
+                ? { nets: a.map(function(c){ return { c: c, who: '' }; }), skip: 0, asn: 0, blk: blk }
+                : { url: AWG_AS_SRC[AWG_AS_SRC.length - 1] + file, asn: asn, who: who, n: a.length, blk: blk };
+            awgAnShow();
+        };
+        x.onerror = x.ontimeout = fail;
+        x.send();
+    }
+    go();
+}
+// A click on an owner takes the announced subnet that holds this address, with Shift — all networks of
+// the owner (the line above the buttons offers that as well: a phone has no Shift).
+function awgOwnerClick(ip, ev){
+    if(ev && ev.stopPropagation) ev.stopPropagation();
+    var c = awgOwnerCache[ip], cbs = document.querySelectorAll('#awg_analyze_rows .awg-an-cb'), n = 0, open = 0, i, o;
+    if(!c || c.t !== 'ok') return;
+    for(i = 0; i < cbs.length; i++){ o = awgAnRow(cbs[i]); if(o.ip === ip){ n++; if(o.v !== 'block') open++; } }
+    awgAnPick = { nets: [], blk: n > 0 && !open };
+    if(ev && ev.shiftKey && c.asn) awgAnTakeAs(parseInt(c.asn, 10)); else awgAnTake([ip], 0, c.asn, awgAnPick.blk);
+}
+// The three buttons. out = 'vpn' | 'direct': into the chosen policy; 'block': for the whole home, asked
+// first, or the opposite when everything picked is blocked already.
+function awgAnAdd(out){
+    var it = awgAnItems(), sel = document.getElementById('awg_an_policy'), p = null, t = [], priv = 0, warn = '', r, place, need;
+    if(awgAnPick && !it.url && !it.ips.length) return;      // still looking the subnets up, the line says so
+    if(!it.doms.length && !it.ips.length && !it.url){ awgAnalyzeShowAck(T('ANALYZE_NONE_SELECTED'), false); return; }
+    if(out === 'block' && awgAnBlocked()){
+        if(it.url && blkGet().u.indexOf(it.url) === -1){ awgAnalyzeShowAck(T('AN_UNBLK_URL'), false); return; }     // "Never block" has no links
+        r = blkUnblockItems(it); place = T('TH_BLK_ALLOW');
+    } else if(out === 'block'){
+        // The router never blocks private addresses: say so instead of a green "added".
+        if(!awgAnPick){ priv = it.ips.length; it.ips = it.ips.filter(awgOwnerIsPublic); priv -= it.ips.length; }
+        if(!it.doms.length && !it.ips.length && !it.url){ awgAnalyzeShowAck(T('AN_BLK_PRIV'), false); return; }
+        if(!confirm(awgAnBlockAsk(it))) return;
+        r = blkAddItems(it); place = T('AN_PLACE_BLK');
+    } else {
+        p = geoPolicies[geoPolicyIndexById(parseInt(sel.value, 10))];
+        if(!p){ awgAnalyzeShowAck(T('ANALYZE_NEED_POLICY'), false); sel.focus(); return; }
+        // "Direct" for a device that goes via the VPN as a whole needs a policy of the other mode (and the
+        // other way round). In this one the entry would become an exclusion, and mean the opposite as soon as
+        // the user follows the hint and switches the mode.
+        need = awgAnDevRef === 'vpn_all' ? 'direct' : awgAnDevRef.indexOf('vpn_geo') === 0 ? '' : 'vpn';
+        if(need === out && (p.mode === 'direct' ? 'direct' : 'vpn') !== need){ awgAnalyzeShowAck(document.getElementById('awg_an_hint').textContent, false); return; }
+        if(it.url && it.blk && blkGet().u.indexOf(it.url) === -1) warn = '⚠ ' + T('AN_UNBLK_URL');
+        r = geoAddItems(p, out, it); place = T(r.ch === 'exc' ? 'AN_PLACE_EXC' : 'AN_PLACE_INC', geoDecodeName(p.name));
+    }
+    // Nothing was changed, and the ticks stay.
+    if(r.over){ awgAnalyzeShowAck(T('AN_NOFIT', r.over.len || r.over.total, r.over.cap || AWG_CS_TOTAL_MAX), false); return; }
+    if(!r.nDom && !r.nIp && !r.nUrl && !r.moved && !r.unblk) t.push(T('AN_ACK_HAD', place));
+    else {
+        if(r.nUrl) t.push(T('AN_ACK_URL', place));
+        else if(r.nDom || r.nIp) t.push(T('AN_ACK', place, r.nDom, r.nIp));
+        if(r.moved) t.push(T('AN_ACK_MOVED', place, r.moved));
+        if(r.unblk) t.push(T('AN_ACK_UNBLK', r.unblk));
+        if(r.had) t.push(T('AN_ACK_SOME', r.had));
+        if(place === T('AN_PLACE_BLK') && blkEl('off').checked) warn = T('AN_ACK_PAUSED', T('LBL_BLK_OFF'), T('TBL_BLK'));
+        else t.push(T('AN_ACK_APPLY'));
+        awgAnTouched = awgAnTouched || {}; awgAnAdds++;
+        if(p){ awgAnTouched.pid = p.id; awgAnTouched.ch = r.ch; } else awgAnTouched.blk = true;
+    }
+    if(priv) t.push(T('AN_BLK_PRIV'));
+    if(r.shade && r.shade.length) warn = T('AN_ACK_SHADE', r.shade[0][0], r.shade[0][1]);
+    if(warn) t.push(warn);
+    if(!awgAnPick || awgAnPick.ticks){        // the networks of an owner were not what is ticked
+        awgAnalyzeSel = {};
+        var cbs = document.querySelectorAll('#awg_analyze_rows .awg-an-cb');
+        for(var i = 0; i < cbs.length; i++) cbs[i].checked = false;
+        awgAnalyzeSyncSelAll();
+    }
+    awgAnReset();
+    awgAnalyzeShowAck(t.join(' '), !warn);
+}
+function awgAnBlockAsk(it){
+    var all = it.url ? [it.url] : it.doms.concat(it.ips.map(function(c){ var s = awgAnNetSize(c); return s ? c + ' (' + s + ')' : c; }));
+    var s = all.slice(0, 12).join('\n');
+    if(all.length > 12) s += '\n' + T('AN_NET_MORE', all.length - 12);
+    s = T('AN_BLK_ASK') + '\n\n' + s + '\n\n';
+    if(it.doms.length) s += T('AN_BLK_ASK_DOM', awgAnDevName) + '\n';
+    if(it.ips.length || it.url) s += T('AN_BLK_ASK_IP') + '\n';
+    return s + T('AN_BLK_ASK_UNDO', T('TBL_BLK'));
+}
+// A save that started after n additions is in the store: is there anything left that it did not carry?
+function awgAnSaved(n){
+    var el = document.getElementById('awg_an_unsaved');
+    if(el && n === awgAnAdds) el.style.display = 'none';
+}
+// After the window closes: show the tab and the block the entries went to, with an "Apply" next to them.
+function awgAnReveal(){
+    var t = awgAnTouched, n = document.getElementById('awg_an_unsaved'), el = null, i, box;
+    awgAnTouched = null;
+    if(!t) return;
+    if(t.pid && (i = geoPolicyIndexById(t.pid)) !== -1){
+        geoSwitchTo(i);
+        el = document.getElementById(t.ch === 'exc' ? 'awg_exc_box' : 'awg_custom_tbl');
+        if(t.ch === 'exc' && el) el.open = true;
+        // No device has this policy yet: its whole section is hidden, so the note goes above it.
+        if(el && !el.offsetParent) el = document.getElementById('geo_section');
+    }
+    if(t.blk){ box = document.getElementById('awg_blk_box'); if(box){ box.open = true; if(!el) el = box; } }
+    if(!el) return;
+    if(n){ el.parentNode.insertBefore(n, el); n.style.display = ''; el = n; }
+    try { el.scrollIntoView({ block: 'center' }); } catch(e){ el.scrollIntoView(); }
 }
 
 // "Copy diagnostic data": diagnostics + current log, wrapped for a Telegram post.
@@ -5273,6 +5870,7 @@ function updateStatusUI(s){
     renderFwVpnWarning(s);
     renderDnsGeoWarning(s);
     renderGeoMatchallWarning(s);
+    blkRenderStats(s);
     renderNoHandshakeWarning(s);
     renderProbeSilentWarning(s);
     renderWebrtcNote(s);
@@ -5449,13 +6047,15 @@ function renderDnsGeoWarning(s){
     if(!el) return;
     var w = (s && s.dnsgeo_warn) || '';
     if(!w){ el.style.display = 'none'; el.innerHTML = ''; return; }
-    var doms = escHtml(String(s.geo_domains != null ? s.geo_domains : '?'));
+    // Blocked names need the router's DNS just the same: next to the geo lists they get a sentence, alone a text.
+    var doms = escHtml(String(s.geo_domains != null ? s.geo_domains : '?')), blk = !!(s.blk && s.blk.dom > 0), geo = !blk || s.geo_domains > 0;
     if(w === 'user'){
-        el.innerHTML = T('DNSGEO_USER', doms);
+        el.innerHTML = geo ? T('DNSGEO_USER', doms) : T('DNSBLK_USER');
     } else {
         var cause = escHtml(w.indexOf(':') > 0 ? w.slice(w.indexOf(':') + 1) : w);
-        el.innerHTML = T('DNSGEO_AUTO', cause, doms);
+        el.innerHTML = geo ? T('DNSGEO_AUTO', cause, doms) : T('DNSBLK_AUTO', cause);
     }
+    if(blk && geo) el.innerHTML += ' ' + T('DNSBLK_TOO');
     el.style.display = '';
 }
 
@@ -5799,8 +6399,10 @@ function addGeoFileRow(name, content, kind, warn){
     return tr;
 }
 
+// The rows of URL sources: a policy's lists, its exclusions, the block section.
+var GEO_URL_ROWS = { '': 'awg_geo_url_rows', exc: 'awg_exc_url_rows', blk: 'awg_blk_url_rows' };
 function addGeoUrlRow(url, kind){
-    var tbody = document.getElementById(kind === 'exc' ? 'awg_exc_url_rows' : 'awg_geo_url_rows');
+    var tbody = document.getElementById(GEO_URL_ROWS[kind || '']);
     if(!tbody) return;
     var tr = document.createElement('tr');
     tr.innerHTML =
@@ -5873,7 +6475,7 @@ function serializeGeoFiles(kind){
 }
 
 function serializeGeoUrls(kind){
-    var inputs = document.querySelectorAll('#' + (kind === 'exc' ? 'awg_exc_url_rows' : 'awg_geo_url_rows') + ' .geo_url');
+    var inputs = document.querySelectorAll('#' + GEO_URL_ROWS[kind || ''] + ' .geo_url');
     var urls = [];
     for(var i = 0; i < inputs.length; i++){
         // Normalize what the backend accepts (it fetches only lowercase-scheme http(s)://): a bare
@@ -5953,7 +6555,7 @@ function geoB64DecodeLoose(b64){
 }
 
 function loadGeoUrls(data, kind, cut){
-    var tbody = document.getElementById(kind === 'exc' ? 'awg_exc_url_rows' : 'awg_geo_url_rows');
+    var tbody = document.getElementById(GEO_URL_ROWS[kind || '']);
     if(!tbody) return;
     tbody.innerHTML = '';
     if(data == null) data = custom_settings.awg_geo_custom_urls || '';
@@ -5975,8 +6577,9 @@ function loadGeoUrls(data, kind, cut){
     }
 }
 
-function initAutocomplete(){
-    var input = document.getElementById('awg_geo_v2fly');
+// `src` returns the names to offer: v2flyList is replaced when the full list arrives.
+function initAutocomplete(id, src){
+    var input = document.getElementById(id);
     if(!input) return;
     var wrap = document.createElement('div');
     wrap.className = 'awg-ac-wrap';
@@ -5984,12 +6587,12 @@ function initAutocomplete(){
     wrap.appendChild(input);
     var list = document.createElement('div');
     list.className = 'awg-ac-list';
-    list.id = 'awg_ac_list';
+    list.id = 'awg_ac_' + id;
     list.setAttribute('role', 'listbox');
     wrap.appendChild(list);
     input.setAttribute('role', 'combobox');
     input.setAttribute('aria-autocomplete', 'list');
-    input.setAttribute('aria-controls', 'awg_ac_list');
+    input.setAttribute('aria-controls', list.id);
     input.setAttribute('aria-expanded', 'false');
     var selIdx = -1;
 
@@ -6009,7 +6612,7 @@ function initAutocomplete(){
         list.innerHTML = '';
         selIdx = -1;
         if(q.length < 1){ list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); return; }
-        var matches = v2flyList.filter(function(s){
+        var matches = src().filter(function(s){
             return s.indexOf(q) !== -1 && existing.indexOf(s) === -1;
         }).slice(0, 15);
         if(matches.length === 0){ list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); return; }
@@ -6050,75 +6653,6 @@ function initAutocomplete(){
     });
 }
 
-function initAutocompleteIp(){
-    var input = document.getElementById('awg_geo_v2fly_ip');
-    if(!input) return;
-    var wrap = document.createElement('div');
-    wrap.className = 'awg-ac-wrap';
-    input.parentNode.insertBefore(wrap, input);
-    wrap.appendChild(input);
-    var list = document.createElement('div');
-    list.className = 'awg-ac-list';
-    list.id = 'awg_ac_list_ip';
-    list.setAttribute('role', 'listbox');
-    wrap.appendChild(list);
-    input.setAttribute('role', 'combobox');
-    input.setAttribute('aria-autocomplete', 'list');
-    input.setAttribute('aria-controls', 'awg_ac_list_ip');
-    input.setAttribute('aria-expanded', 'false');
-    var selIdx = -1;
-
-    function getLastToken(){
-        var parts = input.value.split(/[,\n]/);
-        return parts[parts.length - 1].trim();
-    }
-    function getExisting(){
-        return input.value.split(/[,\n]/).map(function(s){ return s.trim(); }).filter(function(s){ return s; });
-    }
-    function showSuggestions(){
-        var q = getLastToken().toLowerCase();
-        var existing = getExisting();
-        list.innerHTML = '';
-        selIdx = -1;
-        if(q.length < 1){ list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); return; }
-        var matches = v2flyIpList.filter(function(s){
-            return s.indexOf(q) !== -1 && existing.indexOf(s) === -1;
-        }).slice(0, 15);
-        if(matches.length === 0){ list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); return; }
-        for(var i = 0; i < matches.length; i++){
-            var d = document.createElement('div');
-            d.textContent = matches[i];
-            d.setAttribute('role', 'option');
-            d.id = list.id + '_opt_' + i;
-            d.onmousedown = function(e){ e.preventDefault(); pickItem(this.textContent); };
-            list.appendChild(d);
-        }
-        list.style.display = 'block';
-        input.setAttribute('aria-expanded', 'true');
-    }
-    function pickItem(val){
-        // Preserve existing separators (commas AND newlines) so a multi-line textarea keeps
-        // the user's line breaks; only the trailing partial token is replaced.
-        var v = input.value;
-        var m = v.match(/[,\n][^,\n]*$/);
-        input.value = (m ? v.slice(0, m.index + 1) : '') + val + ',';
-        list.style.display = 'none'; input.setAttribute('aria-expanded', 'false');
-        input.focus();
-    }
-    input.addEventListener('input', showSuggestions);
-    input.addEventListener('focus', showSuggestions);
-    input.addEventListener('blur', function(){ setTimeout(function(){ list.style.display = 'none'; input.setAttribute('aria-expanded', 'false'); }, 200); });
-    input.addEventListener('keydown', function(e){
-        var items = list.querySelectorAll('div');
-        if(e.key === 'ArrowDown'){ e.preventDefault(); selIdx = Math.min(selIdx + 1, items.length - 1); }
-        else if(e.key === 'ArrowUp'){ e.preventDefault(); selIdx = Math.max(selIdx - 1, 0); }
-        else if(e.key === 'Enter' && selIdx >= 0){ e.preventDefault(); pickItem(items[selIdx].textContent); return; }
-        else return;
-        for(var i = 0; i < items.length; i++) items[i].className = (i === selIdx) ? 'selected' : '';
-        if(selIdx >= 0 && items[selIdx]) input.setAttribute('aria-activedescendant', items[selIdx].id);
-        else input.removeAttribute('aria-activedescendant');
-    });
-}
 </script>
 </head>
 <body onload="initial();" onunload="clearInterval(statusTimer);">
@@ -6636,13 +7170,13 @@ function initAutocompleteIp(){
                 </table>
 
                 <!-- ==================== GEOCUSTOM — own domains / IPs / files + URL sources ==================== -->
-                <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable" style="margin-top:8px;">
+                <table id="awg_custom_tbl" width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable" style="margin-top:8px;">
                 <thead><tr><td colspan="2" data-i18n="TBL_GEO_CUSTOM">GeoCustom — your own domains / IPs / files</td></tr></thead>
                 <tr>
                     <th width="35%" data-i18n="TH_CUSTOM_DOMAINS">Custom domains</th>
                     <td>
                         <textarea class="input_32_table awg-geo-ta" id="geo_custom_domains" rows="3"
-                               maxlength="2000" placeholder="example.com,another.org,service.net"
+                               maxlength="2900" placeholder="example.com,another.org,service.net"
                                autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
                         <div class="awg-hint" data-i18n="HINT_CUSTOM_DOMAINS">Comma-separated. Resolved via DNS → routed into the VPN.</div>
                     </td>
@@ -6651,13 +7185,13 @@ function initAutocompleteIp(){
                     <th data-i18n="TH_CUSTOM_IPS">Custom IPs / subnets</th>
                     <td>
                         <textarea class="input_32_table awg-geo-ta" id="geo_custom_ips" rows="3"
-                               maxlength="2000" placeholder="8.8.8.8,1.1.1.0/24,203.0.113.0/24"
+                               maxlength="2900" placeholder="8.8.8.8,1.1.1.0/24,203.0.113.0/24"
                                autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
                         <div class="awg-hint" data-i18n="HINT_CUSTOM_IPS">Comma-separated: individual IPs or CIDR subnets.</div>
                     </td>
                 </tr>
                 <tr><td colspan="2">
-                    <div class="awg-hint" data-i18n-html="HINT_GEO_CUSTOM_FORMAT">One entry per line. A domain (<code>example.com</code>) is routed via DNS; an IPv4 address or CIDR subnet (<code>1.2.3.0/24</code>) is added to the ipset (IPv6 is skipped). Text after <code>#</code> is a comment. A URL must return a plain-text list in this format. Files live inside the firmware's settings store, which holds only <b>about 2 KB of text per tab (~150 lines)</b> — put a bigger list online (e.g. a GitHub raw link) and add it as a URL source: those have no size limit.</div>
+                    <div class="awg-hint" data-i18n-html="HINT_GEO_CUSTOM_FORMAT">One entry per line. A domain (<code>example.com</code>) is routed via DNS; an IPv4 address or CIDR subnet (<code>1.2.3.0/24</code>) is added to the ipset (IPv6 is skipped). Text after <code>#</code> is a comment. A URL must return a text list in this format, a hosts file, a dnsmasq list or an AdBlock / AdGuard filter. Files live inside the firmware's settings store, which holds only <b>about 2 KB of text per tab (~150 lines)</b> — put a bigger list online (e.g. a GitHub raw link) and add it as a URL source: those have no size limit.</div>
 
                     <div style="margin-top:8px; font-weight:bold; font-size:12px;" data-i18n="TH_GEO_FILES">Custom files</div>
                     <table width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;"><tbody id="awg_geo_files_rows"></tbody></table>
@@ -6674,23 +7208,23 @@ function initAutocompleteIp(){
                 </table>
 
                 <!-- ==================== EXCLUSIONS (pointwise exceptions) ==================== -->
-                <details style="margin-top:8px;">
-                    <summary style="cursor:pointer; padding:7px 10px; background:#2b3338; border:1px solid #455055; border-radius:4px; font-size:13px; font-weight:bold; color:#e7ebee;" data-i18n="TBL_GEO_EXCLUDE">Exclusions (exceptions)</summary>
-                    <div style="border:1px solid #455055; border-top:none; border-radius:0 0 4px 4px; padding:8px 10px;">
+                <details class="awg-fold" id="awg_exc_box" style="margin-top:8px;">
+                    <summary><span data-i18n="TBL_GEO_EXCLUDE">Exclusions (exceptions)</span><span id="awg_exc_cnt" class="awg-cnt"></span></summary>
+                    <div>
                         <div class="awg-hint" style="margin-top:0;" data-i18n="HINT_GEO_EXCLUDE">Pointwise exceptions: in include mode these go DIRECT (carved out of the VPN); in exclude mode they go via VPN (carved back in). Same format as GeoCustom.</div>
                         <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable" style="margin-top:6px;">
                         <tr>
                             <th width="35%" data-i18n="TH_CUSTOM_DOMAINS">Custom domains</th>
                             <td>
-                                <textarea class="input_32_table awg-geo-ta" id="geo_exc_domains" rows="3" maxlength="2000"
+                                <textarea class="input_32_table awg-geo-ta" id="geo_exc_domains" rows="3" maxlength="2900"
                                        placeholder="example.com,another.org,service.net" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
-                                <div class="awg-hint" data-i18n="HINT_CUSTOM_DOMAINS">Comma- or newline-separated. Resolved via DNS.</div>
+                                <div class="awg-hint" data-i18n="HINT_EXC_DOMAINS">Comma- or newline-separated. Subdomains are included.</div>
                             </td>
                         </tr>
                         <tr>
                             <th data-i18n="TH_CUSTOM_IPS">Custom IPs / subnets</th>
                             <td>
-                                <textarea class="input_32_table awg-geo-ta" id="geo_exc_ips" rows="3" maxlength="2000"
+                                <textarea class="input_32_table awg-geo-ta" id="geo_exc_ips" rows="3" maxlength="2900"
                                        placeholder="8.8.8.8,1.1.1.0/24,203.0.113.0/24" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
                                 <div class="awg-hint" data-i18n="HINT_CUSTOM_IPS">Comma- or newline-separated: individual IPs or CIDR subnets.</div>
                             </td>
@@ -6712,6 +7246,78 @@ function initAutocompleteIp(){
                 </details>
 
                 </div><!-- /geo_policy_panel -->
+                </div><!-- /geo_section -->
+
+                <!-- Put next to the entries by awgAnReveal() after something was added from the traffic analysis -->
+                <div id="awg_an_unsaved" style="display:none; margin:8px 0 2px; padding:8px 12px; background:#3a331a; border:1px solid #d9c34f; border-radius:5px; color:#e8dca0; font-size:12px;">
+                    <span data-i18n="AN_NOTE_APPLY">Added from the traffic analysis but not applied yet.</span>
+                    <input type="button" class="button_gen" data-i18n-val="BTN_APPLY" value="Apply" onclick="saveSettings();" style="margin-left:8px;">
+                </div>
+
+                <!-- ==================== BLOCKING (blackhole): one set of lists for the whole home ==================== -->
+                <!-- Outside geo_section and the policy tabs: the router's DNS answers everybody the same, so
+                     a field in a policy would promise what it cannot keep. -->
+                <details class="awg-fold" id="awg_blk_box" style="margin-top:10px;">
+                    <summary><span data-i18n="TBL_BLK">Blocking (blackhole)</span> — <span data-i18n="BLK_ALL">for all devices</span><span id="awg_blk_cnt" class="awg-cnt"></span></summary>
+                    <div>
+                        <div class="awg-hint" style="margin-top:0;" data-i18n-html="HINT_BLK_HTML">Sites and addresses from these lists do not open <b>on any device at home</b>, whatever its policy. It works while the VPN is on. Domains are blocked together with their subdomains, addresses over IPv4 only. After “Apply” a site that is already open may go on for a few minutes.<br>Domains are blocked by the router's DNS. Switch off “Private DNS” on Android and “Secure DNS” in the browser: with a DNS of its own a device gets around the blocking, and an Android phone may even lose the Internet. The guest networks of 3006 firmware (guests, kids, IoT) have a DNS of their own: only addresses are blocked there.</div>
+                        <div id="awg_blk_note" style="display:none; margin-top:6px; font-size:12px; line-height:1.5; color:#f0ad4e;"></div>
+                        <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable" style="margin-top:6px;">
+                        <tr>
+                            <th width="35%"><span data-i18n="TH_GEOSITE_LISTS">GeoSite service lists</span><br><span style="font-weight:normal; font-size:11px; color:#b6bdc7;">github.com/v2fly/domain-list-community</span></th>
+                            <td>
+                                <textarea class="input_32_table awg-geo-ta" id="awg_blk_v2fly" rows="2" maxlength="512"
+                                       placeholder="category-ads-all" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                                <div class="awg-hint" data-i18n="HINT_BLK_GEOSITE">Ads and trackers: category-ads-all. Adult sites: category-porn. Telemetry: category-telemetry. Start typing, and names are suggested. Ads inside YouTube videos stay: they come from the same addresses as the videos.</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th width="35%"><span data-i18n="TH_CUSTOM_DOMAINS">Custom domains</span></th>
+                            <td>
+                                <textarea class="input_32_table awg-geo-ta" id="awg_blk_domains" rows="3" maxlength="2900"
+                                       placeholder="ads.example.com,tracker.example.net" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                                <div class="awg-hint" data-i18n="HINT_BLK_DOMAINS">Comma- or newline-separated. Subdomains are blocked too.</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th width="35%"><span data-i18n="TH_CUSTOM_IPS">Custom IPs / subnets</span></th>
+                            <td>
+                                <textarea class="input_32_table awg-geo-ta" id="awg_blk_ips" rows="3" maxlength="2900"
+                                       placeholder="203.0.113.7,198.51.100.0/24" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                                <div class="awg-hint" data-i18n="HINT_BLK_IPS">Single IPs or CIDR subnets. Every site that runs on such an address is blocked with it. Addresses of the home network are never blocked.</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th width="35%"><span data-i18n="TH_GEOIP_LISTS">GeoIP service lists</span><br><span style="font-weight:normal; font-size:11px; color:#b6bdc7;">github.com/Loyalsoldier/geoip</span></th>
+                            <td>
+                                <textarea class="input_32_table awg-geo-ta" id="awg_blk_v2fly_ip" rows="2" maxlength="512"
+                                       placeholder="" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                                <div class="awg-hint" style="color:#f0ad4e;" data-i18n="HINT_BLK_GEOIP">⚠ Everything that runs on these addresses is blocked. Country codes and google, cloudflare, fastly, cloudfront take lots of ordinary sites with them. For ads and single services use GeoSite.</div>
+                            </td>
+                        </tr>
+                        <tr><td colspan="2">
+                            <div style="margin-top:4px; font-weight:bold; font-size:12px;" data-i18n="TH_GEO_URLS">URL sources</div>
+                            <table width="100%" border="0" cellpadding="0" cellspacing="0" style="table-layout:fixed;"><tbody id="awg_blk_url_rows"></tbody></table>
+                            <div style="margin-top:5px;">
+                                <input type="button" class="button_gen" value="+ Add URL" data-i18n-val="BTN_ADD_GEO_URL" onclick="addGeoUrlRow('','blk');">
+                            </div>
+                            <div class="awg-hint" data-i18n="HINT_BLK_URLS">Links to plain lists (a domain or an IP per line), hosts files or AdBlock / AdGuard filters. Of a filter only the rules for a whole domain are taken (||site.com^).</div>
+                        </td></tr>
+                        <tr>
+                            <th width="35%"><span data-i18n="TH_BLK_ALLOW">Never block</span></th>
+                            <td>
+                                <textarea class="input_32_table awg-geo-ta" id="awg_blk_allow" rows="2" maxlength="2900"
+                                       placeholder="example.com,203.0.113.10" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"></textarea>
+                                <div class="awg-hint" data-i18n-html="HINT_BLK_ALLOW_HTML">Domains, IPs and subnets that stay open even if they are on the lists above.</div>
+                            </td>
+                        </tr>
+                        <tr>
+                            <th data-i18n="TH_BLK_OFF">Pause</th>
+                            <td><label><input type="checkbox" id="awg_blk_off"> <span data-i18n="LBL_BLK_OFF">Block nothing for now, keep the lists</span></label></td>
+                        </tr>
+                        </table>
+                    </div>
+                </details>
 
                 <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable" style="margin-top:8px;">
                 <thead><tr><td colspan="2" data-i18n="TBL_GEO_UPDATE">Geo update settings</td></tr></thead>
@@ -6738,8 +7344,6 @@ function initAutocompleteIp(){
                     </td>
                 </tr>
                 </table>
-
-                </div>
 
                 <!-- ==================== DOWNLOAD VIA VPN ==================== -->
                 <!-- Outside geo_section: the program-update toggle must show even when no
@@ -6848,7 +7452,7 @@ function initAutocompleteIp(){
     </div>
 </div>
 
-<div id="awg_analyze_modal" role="dialog" aria-modal="true" aria-labelledby="awg_analyze_title" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.65); z-index:10003;">
+<div id="awg_analyze_modal" role="dialog" aria-modal="true" aria-labelledby="awg_analyze_title" style="display:none; position:fixed; top:0; left:0; right:0; bottom:0; overflow:auto; background:rgba(0,0,0,0.65); z-index:10003;">
     <div style="background:#2b3338; color:#e0e0e0; width:92%; max-width:760px; margin:4% auto; border:1px solid #444; border-radius:8px; box-shadow:0 6px 40px rgba(0,0,0,0.6); display:flex; flex-direction:column; max-height:86vh;">
         <div style="padding:14px 18px; border-bottom:1px solid #444; display:flex; align-items:center;">
             <div style="display:flex; flex-direction:column; min-width:0; flex:1;">
@@ -6863,9 +7467,10 @@ function initAutocompleteIp(){
             <span style="margin-left:auto; display:flex; gap:6px; align-items:center;">
                 <span class="awg-verdict geo" data-i18n="VERDICT_VPN">VPN</span>
                 <span class="awg-verdict direct" data-i18n="VERDICT_DIRECT">Direct</span>
+                <span class="awg-verdict block" data-i18n="VERDICT_BLOCK">Blocked</span>
             </span>
         </div>
-        <div id="awg_analyze_body" style="padding:8px 18px; overflow:auto; min-height:170px;">
+        <div id="awg_analyze_body" style="padding:8px 18px; overflow:auto; min-height:110px; flex:1 1 auto;">
             <table id="awg_analyze_table">
                 <thead><tr>
                     <th style="width:26px; text-align:center;"><input type="checkbox" id="awg_an_selall" onclick="awgAnalyzeToggleAll(this);" data-i18n-aria="ARIA_AN_SELALL" aria-label="Select all"></th>
@@ -6882,14 +7487,19 @@ function initAutocompleteIp(){
         <div style="padding:10px 18px; border-top:1px solid #444;">
             <details id="awg_analyze_note" class="awg-hint" style="margin:0 0 8px;">
                 <summary style="cursor:pointer;" data-i18n="ANALYZE_NOTE_SUMMARY">What does this analysis show?</summary>
-                <div style="margin-top:5px;" data-i18n="ANALYZE_NOTE">Diagnostic.</div>
+                <div style="margin-top:5px; max-height:96px; overflow:auto;" data-i18n="ANALYZE_NOTE">Diagnostics.</div>
             </details>
             <div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px;">
-                <span id="awg_an_ack" class="awg-ack" style="margin-left:0;"></span>
-                <label style="font-size:12px; color:#b6bdc7; margin-left:auto;" data-i18n="ANALYZE_TARGET_POLICY">Add to:</label>
-                <select id="awg_an_policy" class="awg-modal-input" aria-label="Geo policy" data-i18n-aria="ANALYZE_TARGET_POLICY"></select>
-                <input type="button" class="button_gen" id="awg_an_add" value="+ To custom domains/IPs" data-i18n-val="ANALYZE_ADD_SELECTED" onclick="awgAnalyzeAddSelected();">
-                <input type="button" class="button_gen" value="Close" data-i18n-val="BTN_CLOSE" onclick="awgCloseAnalyze();">
+                <div id="awg_an_line" class="awg-an-line" role="status" aria-live="polite"></div>
+                <span class="awg-an-pol"><label for="awg_an_policy" data-i18n="ANALYZE_TARGET_POLICY">Add to:</label>
+                    <select id="awg_an_policy" class="awg-modal-input" onchange="awgAnHint();"></select></span>
+                <span class="awg-an-go">
+                    <input type="button" class="button_gen" value="Via VPN" data-i18n-val="AN_BTN_VPN" onclick="awgAnAdd('vpn');">
+                    <input type="button" class="button_gen" value="Direct" data-i18n-val="AN_BTN_DIRECT" onclick="awgAnAdd('direct');">
+                    <input type="button" class="button_gen" id="awg_an_block" value="Block" data-i18n-val="AN_BTN_BLOCK" data-i18n-title="AN_TITLE_BLOCK" style="color:#ff9d9d;" onclick="awgAnAdd('block');">
+                </span>
+                <div id="awg_an_hint" class="awg-hint" style="flex:1 1 300px; margin:0;"></div>
+                <input type="button" class="button_gen" value="Close" data-i18n-val="BTN_CLOSE" onclick="awgCloseAnalyze();" style="margin-left:auto;">
             </div>
         </div>
     </div>
