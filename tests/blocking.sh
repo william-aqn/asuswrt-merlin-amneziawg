@@ -808,7 +808,10 @@ q 15 'query[HTTPS] six.example from 192.168.1.20'; q 15 'reply six.example is NO
 q 17 'query[A] refuses.example from 192.168.1.20'; q 17 'reply error is SERVFAIL'
 q 19 'query[A] mask.icloud.com from 192.168.1.20'; q 19 'config mask.icloud.com is NXDOMAIN'; q 20 'query[type=64] _dns.resolver.arpa from 192.168.1.20'; q 20 'config _dns.resolver.arpa is NXDOMAIN'      # …and Apple's: the firmware's own answer
 q 21 'query[HTTPS] w.ads.com from 192.168.1.20'; q 21 'config w.ads.com is NXDOMAIN'; q 22 'query[HTTPS] h.lan from 192.168.1.20'; q 22 'config h.lan is NXDOMAIN'      # nobody asked for an address
+q 27 'query[A] www.asusrouter.com from 192.168.1.20'; q 27 '/etc/hosts www.asusrouter.com is 192.168.1.1'; q 28 'query[A] nas.lan from 192.168.1.20'; q 28 'DHCP nas.lan is 192.168.1.77'; q 29 'query[A] cam.lan from 192.168.1.20'; q 29 'config cam.lan is 192.168.1.78'      # names the router itself has the answer to
+q 30 'query[A] signed.example from 192.168.1.33'; q 31 'query[A] signed.example from 192.168.1.20'; q 31 'reply query is duplicate'; q 30 'reply signed.example is 192.0.2.62 (DNSSEC signed)'
 echo 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.20 dst=192.0.2.70 sport=5 dport=443 src=192.0.2.70 dst=203.0.113.2 sport=443 dport=5 [ASSURED] mark=0 use=2' > "$TEST_TMP/conntrack"
+echo 'ipv4 2 tcp 6 431999 ESTABLISHED src=192.168.1.20 dst=192.0.2.62 sport=6 dport=443 src=192.0.2.62 dst=203.0.113.2 sport=443 dport=6 [ASSURED] mark=0 use=2' >> "$TEST_TMP/conntrack"
 round(){ N=${2:-1}; : > "$ANALYZE_FLAG"; analyze_loop 192.168.1.20 "$1" 1000; cat "$ANALYZE_ENTRIES"; : > "$ANALYZE_ENTRIES"; }
 echo '# a Geo device'; round vpn_geo
 q 10 'reply wait.example is 192.0.2.80'
@@ -835,7 +838,9 @@ assert_eq "$(cat "$TEST_TMP/result")" '# a Geo device
 {"t":"12:00:00","name":"neither.example","ip":"","ips":"","proto":"dns","port":"","verdict":"noaddr"}
 {"t":"12:00:00","name":"gone.example","ip":"","ips":"","proto":"dns","port":"","verdict":"noaddr"}
 {"t":"12:00:00","name":"w.ads.com","ip":"","ips":"","proto":"dns","port":"","verdict":"block"}
+{"t":"12:00:00","name":"signed.example","ip":"192.0.2.62","ips":"192.0.2.62","proto":"dns","port":"","verdict":"direct"}
 {"t":"12:00:00","name":"shop.example","ip":"192.0.2.70","proto":"tcp","port":"443","verdict":"direct"}
+{"t":"12:00:00","name":"signed.example","ip":"192.0.2.62","proto":"tcp","port":"443","verdict":"direct"}
 # the next round
 {"t":"12:00:00","name":"wait.example","ip":"192.0.2.80","ips":"192.0.2.80","proto":"dns","port":"","verdict":"geo"}
 # four rounds: one name is still without an answer
@@ -860,7 +865,12 @@ six.example direct
 refuses.example direct
 w.ads.com block
 h.lan direct
+www.asusrouter.com direct
+nas.lan direct
+cam.lan direct
+signed.example direct
 shop.example direct
+signed.example direct
 # asked and connected in the middle of a round: its row waits for the next one, for that one knows the name
 # (the next one)
 {"t":"12:00:00","name":"late.example","ip":"192.0.2.90","ips":"192.0.2.90","proto":"dns","port":"","verdict":"direct"}
@@ -893,7 +903,7 @@ before reload_dnsmasq 'service restart_dnsmasq >' '[ "$(dnsmasq_conf_sig)" = "$_
 before setup_firewall '[ -d /tmp/.awg_dnsreload ] && _stale=1 ;;' '|| [ $_stale = 1 ]; then'
 before reload_dnsmasq 'service restart_dnsmasq >' '[ -n "$_sig" ] && [ -f "$DNSRELOAD_SIG" ] && echo "${newpid}|${_sig}" > "$DNSRELOAD_SIG"'
 before reload_dnsmasq 'wait_for_dns $_dw' '1) is_running && intercept_wanted && setup_dns_interception ;;'
-before setup_dns_interception '-d "$doh_ip" -p udp --dport 443 -j REJECT' 'if is_running && intercept_wanted; then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi'      # a Stop in the middle of it
+before setup_dns_interception '-d "$doh_ip" -p udp --dport 443 -j REJECT' 'then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi'      # (tests/watchdog-marks.sh, part 6)
 before reload_dnsmasq 'wait_for_dns $_dw' '0) dns_intercept_active && ! intercept_wanted && cleanup_dns_interception ;;'
 before do_start 'awg_conf_remove' 'if ! wait_for_iface "$IFACE" 10; then'
 before do_stop 'ip link del "$IFACE"' '    cleanup_dns_interception'      # whether /tmp/.awg_dns_ip is there or not

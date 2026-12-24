@@ -93,7 +93,7 @@ the program dies: 2 [] [iptables -C rc=139: ]" 'the probe'
 echo 'PASS: the probe tells a chain that is gone from a probe that failed'
 
 # 2. Сторож целиком ------------------------------------------------------------------------------
-lib awg_marks_state awg_marks_ok lock_held acquire_lock release_lock do_firewall_restart do_watchdog
+lib awg_marks_state awg_marks_ok lock_held acquire_lock release_lock do_firewall_restart gen_current_is do_watchdog
 grep -q '/tmp/\.awg_wd_beat' "$TEST_TMP/lib.sh" || fail 'the heartbeat has moved: point this test to its new place'
 sed "s#/tmp/\.awg_#$TEST_TMP/#g; s#/tmp/\.\${IFACE}_#$TEST_TMP/#g" "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"; mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
 grep -q '/tmp/\.' "$TEST_TMP/lib.sh" && fail 'a path of the real machine was left in place'
@@ -101,7 +101,7 @@ cat >> "$TEST_TMP/mock.sh" <<'EOF'
 is_running(){ [ $UP = 1 ]; }; iface_exists(){ is_running; }; pidof(){ true; }
 tunnel_alive(){ eval "$AT_PROBE"; [ -z "$DEAD" ]; }       # takes seconds on a router
 do_stop(){ echo "stop [$1] [$2]"; [ "${3:-$(cat "$W/gen")}" = "$(cat "$W/gen")" ] || return 2; echo stopped > "$W/gen"; AWG_GEN_STOPPED=stopped; UP=0; }
-do_start(){ echo "start [$1]"; UP=1; }; repin_endpoint_route(){ return 1; }; watchdog_hosts(){ echo 8.8.8.8; }; wait_for_pid_exit(){ true; }
+do_start(){ echo "start [$1]"; UP=1; }; repin_endpoint_route(){ echo "the route to the VPN server is looked at"; return 1; }; watchdog_hosts(){ echo 8.8.8.8; }; wait_for_pid_exit(){ true; }
 blk_warm(){ eval "$AT_WARM"; return 0; }                  # and so may this
 locked(){ [ -d "$LOCKDIR" ] || echo "WITHOUT THE LOCK:"; }
 cleanup_firewall(){ locked; echo 'taken down'; del chain jump; }; setup_firewall(){ locked; echo 'put up'; put chain jump route; }
@@ -133,6 +133,7 @@ del chain jump; AT_WARM='answers 4 4 4 4'; round 'and nobody answers under the l
 del chain jump; AT_WARM='UP=0'; round 'somebody presses Stop meanwhile'
 DEAD=1; round 'nothing passes the tunnel'
 DEAD=1; AT_PROBE='UP=0; echo stopped-by-the-user > "$W/gen"'; round 'nothing passes, and somebody presses Stop during the probe'
+UP=0; date(){ [ "$1" != +%s ] || echo started-by-the-user > "$W/gen"; echo 1000; }; round 'the interface is gone, and somebody presses Start while the round gets ready'; unset -f date
 EOF
 run_case watchdog
 DET='LOG: Firewall restart detected, re-applying routes and rules'
@@ -217,12 +218,14 @@ $B
 $(INC 'mangle chain AWG')
 $DET
 # nothing passes the tunnel
+the route to the VPN server is looked at
 LOG: WATCHDOG: tunnel not passing traffic (probed: 8.8.8.8), restarting
 LOG:   awg show: 
 stop [] [watchdog]
 start [stopped]
 # nothing passes, and somebody presses Stop during the probe
-LOG: WATCHDOG: tunnel not passing traffic (probed: 8.8.8.8), restarting
+# the interface is gone, and somebody presses Start while the round gets ready
+LOG: WATCHDOG: interface awg0 missing, restarting
 stop [] [watchdog]
 LOG: WATCHDOG: restart superseded by a newer stop/start — leaving the tunnel as that operation left it" 'the watchdog'
 echo 'PASS: the watchdog puts back what is gone, once, and leaves alone what somebody else is at'
@@ -371,4 +374,64 @@ hit before every call in turn: all the rules are there, or the jump is not
 the lock is taken at every call in turn: no rule is lost, or it is said' 'a table emptied while the chain is being built'
 for _f in setup_firewall emit_geo_rules; do extract $_f | grep -v '^ *#' | grep 'iptables -t mangle -[AFINR] "$AWG_CHAIN"' && fail "$_f: a call that fills the chain and does not wait for the lock (chain_ipt)"; done
 echo 'PASS: a table emptied in the middle of a build does not pass for a whole one'
+
+# 6. Перехват DNS: пятнадцать правил, и пока их ставят, многое может измениться --------------------
+lib ipt_wait ipt_drain ipt_add_once setup_dns_interception cleanup_dns_interception
+sed "s#/tmp/\.awg_#$TEST_TMP/#g" "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"; mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
+grep -q '/tmp/\.' "$TEST_TMP/lib.sh" && fail 'a path of the real machine was left in place'
+cat > "$TEST_TMP/case.sh" <<'EOF'
+. "$TEST_TMP/lib.sh"; W="$TEST_TMP"
+log_msg(){ echo "LOG: $*"; }; sleep(){ true; }; get_router_ip(){ echo 192.168.50.1; }
+is_running(){ [ ! -e "$W/stopped" ]; }; pidof(){ [ ! -e "$W/restarting" ]; }
+intercept_wanted(){ [ ! -e "$W/compat" ] && pidof dnsmasq; }
+# The table is a file. AT = with which rule something happens, WHAT = the file that appears then.
+iptables(){
+    _t=filter; [ "$1" != -t ] || { _t=$2; shift 2; }; _o=$1; shift
+    case "$_o" in
+        -C) grep -qxF -- "$_t $*" "$W/rules" ;;
+        -I) echo "$_t $*" >> "$W/rules"; [ "$(grep -c . "$W/rules")" != "$AT" ] || echo > "$W/$WHAT" ;;
+        -D) grep -qxF -- "$_t $*" "$W/rules" || return 1; grep -vxF -- "$_t $*" "$W/rules" > "$W/rules.n"; cat "$W/rules.n" > "$W/rules" ;;
+    esac
+}
+left(){ echo "$1: $(grep -c . "$W/rules") rules"; }
+go(){ rm -f "$W/stopped" "$W/compat" "$W/restarting" "$W/dns_ip"; : > "$W/rules"; AT=$2; WHAT=$3; setup_dns_interception; left "$1"; }
+go 'undisturbed' 0 x
+for n in 1 8 15; do go "a Stop with rule $n" $n stopped; go "the compatibility mode is switched on with rule $n" $n compat; done
+go 'somebody restarts dnsmasq with the last rule' 15 restarting
+rm -f "$W/restarting"; AT=0; setup_dns_interception; left 'once more'
+: > "$W/rules"; echo > "$W/restarting"; setup_dns_interception; left 'no dnsmasq from the start'
+EOF
+run_case interception
+assert_eq "$(cat "$TEST_TMP/result")" 'LOG: DNS interception enabled
+undisturbed: 15 rules
+a Stop with rule 1: 0 rules
+the compatibility mode is switched on with rule 1: 0 rules
+a Stop with rule 8: 0 rules
+the compatibility mode is switched on with rule 8: 0 rules
+a Stop with rule 15: 0 rules
+the compatibility mode is switched on with rule 15: 0 rules
+LOG: DNS interception enabled
+somebody restarts dnsmasq with the last rule: 15 rules
+LOG: DNS interception enabled
+once more: 15 rules
+LOG: WARNING: dnsmasq not running — skipping DNS interception (would break LAN DNS)
+no dnsmasq from the start: 0 rules' 'the DNS interception'
+echo 'PASS: the DNS interception is there as a whole or not at all, whoever comes in between'
+
+# 7. Остановка, которой не достался iptables ------------------------------------------------------
+# Правило с набором осталось, и ядро не даёт удалить набор. Тогда он остаётся и в списке наших: иначе следующий запуск
+# примет его за чужой, и его Geo-политика не заработает до перезагрузки.
+lib destroy_owned_sets register_owned_set
+cat > "$TEST_TMP/case.sh" <<'EOF'
+. "$TEST_TMP/lib.sh"; OWNED_SETS="$TEST_TMP/owned"; EXC_DROP="$TEST_TMP/drop"
+geodyn_stash_save(){ true; }; geoset_gen_bump(){ true; }
+ipset(){ case "$1 $2" in 'destroy awg_dst2') return 1 ;; 'list awg_dst2') return 0 ;; 'destroy '*|'list '*) [ "$1" = destroy ] && [ "$2" != gone ] ;; esac; }
+printf '%s\n' awg_dst awg_dst2 gone awg_dst_x > "$OWNED_SETS"; destroy_owned_sets; echo "still ours: $(cat "$OWNED_SETS")"
+printf '%s\n' awg_dst awg_dst_x > "$OWNED_SETS"; destroy_owned_sets; [ -e "$OWNED_SETS" ] || echo 'nothing left, no list'
+EOF
+run_case 'owned sets'
+assert_eq "$(cat "$TEST_TMP/result")" 'still ours: awg_dst2
+nothing left, no list' 'the sets of ours'
+extract cleanup_firewall | grep 'iptables -t mangle -[FX] "$AWG_CHAIN"' | grep -v 'ipt_wait' && fail 'cleanup_firewall: the chain has to be emptied and deleted through ipt_wait'
+echo 'PASS: a set that a teardown could not delete stays ours'
 echo 'ALL PASS'

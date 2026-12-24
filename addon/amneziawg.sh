@@ -1312,7 +1312,7 @@ geo_swap_window_close(){
 # Flush + destroy every geo set we created (incl. old names after an awg_ipset_name rename),
 # then clear the registry. Exact names only — foreign sets are untouched.
 destroy_owned_sets(){
-    local s
+    local s _left=""
     # Park what the sets learned from DNS before they go (see geodyn_stash_save).
     geodyn_stash_save
     geoset_gen_bump
@@ -1320,9 +1320,13 @@ destroy_owned_sets(){
     while read -r s; do
         [ -z "$s" ] && continue
         ipset flush "$s" 2>/dev/null
-        ipset destroy "$s" 2>/dev/null
+        # Still there: a rule that names it could not be deleted (somebody else had the iptables lock). It stays on
+        # the list. Struck off, it would be a stranger's from the next start on: "pre-exists and isn't ours", and
+        # its Geo policy out of action until a reboot.
+        ipset destroy "$s" 2>/dev/null || { ipset list "$s" -t >/dev/null 2>&1 && _left="$_left $s"; }
     done < "$OWNED_SETS"
     rm -f "$OWNED_SETS" "$EXC_DROP" "$EXC_DROP.run"
+    for s in $_left; do register_owned_set "$s"; done
 }
 # May we load into / route via policy <id>'s set ($2)? id 1 = the base set, which MAY be a
 # shared set created by another tool (documented behavior) — allowed. id>=2 names are derived
@@ -2951,8 +2955,10 @@ setup_dns_interception(){
         ipt_add_once filter -I FORWARD -i br0 -d "$doh_ip" -p udp --dport 443 -j REJECT
     done
     # Fifteen rules take a while, and not everybody who comes here holds the lock: stopped meanwhile, or not wanted
-    # any more (an Apply with the compatibility mode on has looked for them too early)? Then they go again.
-    if is_running && intercept_wanted; then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi
+    # any more (an Apply with the compatibility mode on has looked for them too early)? Then they go again. Not
+    # because of a dnsmasq that somebody restarts at this very moment, though: it is back in a second, and until
+    # the watchdog's next round nobody else would put them up.
+    if is_running && { intercept_wanted || ! pidof dnsmasq >/dev/null 2>&1; }; then log_msg "DNS interception enabled"; else cleanup_dns_interception; fi
 }
 
 # Validated tunnel-DNS servers from awg_dns (comma/space separated): echoes up to 3 IPv4s.
@@ -3567,8 +3573,8 @@ cleanup_firewall(){
     # Unhook from PREROUTING (drain: a duplicate jump left by a past lock-blip race would
     # keep the chain referenced and make the -X below fail silently), flush, delete.
     ipt_drain -t mangle -D PREROUTING -j "$AWG_CHAIN"
-    iptables -t mangle -F "$AWG_CHAIN" 2>/dev/null
-    iptables -t mangle -X "$AWG_CHAIN" 2>/dev/null
+    ipt_wait iptables -t mangle -F "$AWG_CHAIN"
+    ipt_wait iptables -t mangle -X "$AWG_CHAIN"
 
     # Remove the Xray-priority chain (hooked ahead of XRAYUI) too — it lives and dies with our
     # firewall. The WebRTC chain goes last: both of the others jump to it.
@@ -4831,16 +4837,18 @@ webrtc_chain_build(){
     # Not the Internet: other LAN segments and VLANs, VPN-server clients, overlay networks, the
     # fake addresses of a local proxy. A camera or a NAS there is watched over WebRTC as well.
     _rtc_add -d 10.0.0.0/8,100.64.0.0/10,169.254.0.0/16,172.16.0.0/12,192.168.0.0/16,198.18.0.0/15 -j RETURN
-    # A Geo default policy jumps here for every source. "Direct" and "all traffic" devices are not
-    # its business, but "all traffic" keyed by IP has no rule of its own in the main chain: ip rule
-    # 99 routes it. (The others are stopped before this point, by a RETURN or by the mark; "direct"
-    # ones keyed by IP since 1.5.35, and their RETURN here stays for the case that one did not get in.)
-    case "$1" in
-        vpn_geo|vpn_geo_*)
+    # A Geo default policy jumps here for every source, and the row of a whole network for every source
+    # in it. "Direct" and "all traffic" devices are not its business, but "all traffic" keyed by IP has no
+    # rule of its own in the main chain: ip rule 99 routes it. (The others are stopped before this point, by
+    # a RETURN or by the mark; "direct" ones keyed by IP since 1.5.35, and their RETURN here stays for the
+    # case that one did not get in.)
+    case "$1$(awk -F, '$1 ~ /\// && $3 ~ /^ *vpn_geo/ { print " net"; exit }' "$CLIENTS_FILE" 2>/dev/null)" in
+        vpn_geo*|*' net')
             if [ -f "$CLIENTS_FILE" ]; then
                 while IFS=',' read -r dev_id name policy mac || [ -n "$dev_id" ]; do
                     dev_id=$(echo "$dev_id" | tr -d ' '); policy=$(echo "$policy" | tr -d ' '); mac=$(echo "$mac" | tr -d ' ')
                     [ -n "$dev_id" ] && [ -z "$mac" ] || continue
+                    case "$dev_id" in */*) continue ;; esac      # (a network: stopped by its RETURN or its mark. A RETURN here would take the Geo devices in it along.)
                     case "$policy" in direct|vpn_all) _rtc_add -s "$dev_id" -j RETURN ;; esac
                 done < "$CLIENTS_FILE"
             fi ;;
@@ -5100,7 +5108,9 @@ local_routes_sync(){
             r = $1 via " dev " dev
         }
         !main { have[r] = 1; next }
-        dev ~ /^(br[1-9]|wl[0-9]+\.[0-9]|tun2[0-9]|wgs[0-9])/ && !(r in have) { print r }' | while read -r _r; do
+        dev ~ /^(br[1-9]|wl[0-9]+\.[0-9]|tun2[0-9]|wgs[0-9])/ && !($1 in done) {      # of two ways to one network the first
+            done[$1] = 1; if (!(r in have)) print r
+        }' | while read -r _r; do
             ip route replace $_r table $RT_TABLE 2>/dev/null
         done
     return 0
@@ -5243,6 +5253,7 @@ setup_xray_priority(){
             dev_id=$(echo "$dev_id" | tr -d ' '); policy=$(echo "$policy" | tr -d ' '); mac=$(echo "$mac" | tr -d ' ')
             [ -z "$dev_id" ] && continue
             [ "$policy" = "direct" ] || continue
+            case "$dev_id:$mac" in */*:) continue ;; esac      # a whole network: behind the devices, in pass 2
             if [ -n "$mac" ]; then iptables -t mangle -A "$AWG_PRIO_CHAIN" -m mac --mac-source "$mac" -j RETURN
             else iptables -t mangle -A "$AWG_PRIO_CHAIN" -s "$dev_id" -j RETURN; fi
         done < "$CLIENTS_FILE"
@@ -5258,6 +5269,9 @@ setup_xray_priority(){
                     ;;
                 vpn_geo|vpn_geo_*)
                     _xray_prio_geo "$(geo_policy_of_ref "$policy")" $sel
+                    ;;
+                direct)
+                    case "$dev_id:$mac" in */*:) iptables -t mangle -A "$AWG_PRIO_CHAIN" $sel -j RETURN ;; esac
                     ;;
             esac
         done < "$CLIENTS_FILE"
@@ -6289,15 +6303,16 @@ setup_firewall(){
             mac=$(echo "$mac" | tr -d ' ')
             [ -z "$dev_id" ] && continue
             [ "$policy" != "direct" ] && continue
+            case "$dev_id:$mac" in */*:) continue ;; esac      # a whole network: behind the devices
 
-            if [ "$default_policy" != "direct" ]; then
+            if [ "$default_policy" != "direct" ] || grep -q '^[^,]*/' "$CLIENTS_FILE"; then
                 if [ -n "$mac" ]; then
                     chain_ipt -A "$AWG_CHAIN" -m mac --mac-source "$mac" -j RETURN
                 else
                     # The ip rule would do for the routing. The RETURN is for the firmware's speed limits: the
                     # default policy's mark would wipe out the one that holds the device's speed class.
                     chain_ipt -A "$AWG_CHAIN" -s "$dev_id" -j RETURN
-                    ip_rule_replace from "$dev_id" lookup main prio 97
+                    [ "$default_policy" = direct ] || ip_rule_replace from "$dev_id" lookup main prio 97
                 fi
                 log_msg "Route: $dev_id ($name) -> Direct (excluded)"
             else
@@ -6312,6 +6327,11 @@ setup_firewall(){
             mac=$(echo "$mac" | tr -d ' ')
             [ -z "$dev_id" ] && continue
 
+            # A whole network goes by the chain alone: an ip rule of its own would outrank the row of a device in it.
+            case "$dev_id:$mac:$policy" in
+                */*::direct)  chain_ipt -A "$AWG_CHAIN" -s "$dev_id" -j RETURN; log_msg "Route: $dev_id ($name) -> Direct"; continue ;;
+                */*::vpn_all) chain_ipt -A "$AWG_CHAIN" -s "$dev_id" -j MARK --set-mark "$FWMARK"; log_msg "Route: $dev_id ($name) -> VPN (all)"; continue ;;
+            esac
             case "$policy" in
                 vpn_all)
                     if [ -n "$mac" ]; then
@@ -6527,7 +6547,7 @@ setup_firewall(){
                 dev_id=$(echo "$dev_id" | tr -d ' '); policy=$(echo "$policy" | tr -d ' '); mac=$(echo "$mac" | tr -d ' ')
                 [ -z "$dev_id" ] && continue
                 [ -n "$mac" ] && continue
-                case "$dev_id" in *[!0-9./]*) continue ;; esac      # (a row may name a whole network)
+                case "$dev_id" in *[!0-9.]*) continue ;; esac      # (a row that names a whole network has no ip rule)
                 case "$policy" in
                     direct)  [ "$default_policy" != "direct" ] && echo "from $dev_id lookup main prio 97" ;;
                     vpn_all) echo "from $dev_id lookup $RT_TABLE prio 99" ;;
@@ -6603,7 +6623,7 @@ server_peer_policy_entries(){
 }
 
 save_clients(){
-    local clients=$(get_setting awg_clients)
+    local _k _n clients=$(get_setting awg_clients)
     if [ -n "$clients" ]; then
         echo "$clients" | tr ';' '\n' > "$CLIENTS_FILE"
     else
@@ -6616,6 +6636,36 @@ save_clients(){
     # the WAN — same fail-open the LAN devices have (документировано; строгий per-peer
     # blackhole — отдельной опцией позже).
     server_peer_policy_entries >> "$CLIENTS_FILE" 2>/dev/null
+    # Rows of whole networks last, the most exact first: the row of a device in one counts more, and so does the row of a
+    # smaller network. "Direct" and "all traffic" work for such rows since 1.5.35 only. So a device written with the
+    # mask of its network (192.168.50.11/24), a row that has done nothing until now, must not take the whole home
+    # along all of a sudden: it is left out, and the journal says what to write. (With a Geo policy it has always
+    # been the whole network.) The rows to be left out come with a ";" in front, which no row can hold.
+    grep -q '^[^,]*/' "$CLIENTS_FILE" 2>/dev/null || return 0
+    clients=$(awk -F, '
+        function net(a,  m, o, i, b, s, r, t) {
+            m = a; sub(/^.*\//, "", m); sub(/\/.*$/, "", a)
+            if (split(a, o, ".") != 4 || m !~ /^[0-9]+$/ || m + 0 > 32) return ""
+            for (i = 1; i <= 4; i++) {
+                if (o[i] !~ /^[0-9]+$/ || o[i] + 0 > 255) return ""
+                s = 1; for (b = 8 * i - m; b > 0 && s < 256; b--) s += s
+                t = int(o[i] / s) * s; r = i > 1 ? r "." t : t      # (never "r (…": the awk of the firmware takes that for a call)
+            }
+            return r "/" m
+        }
+        { k = $1; gsub(/[ \t\r]/, "", k); p = $3; gsub(/[ \t\r]/, "", p) }
+        k !~ /\// || $4 ~ /[^ \t\r]/ { print; next }
+        (p == "direct" || p == "vpn_all") && net(k) != k { print ";" k " " net(k); next }
+        { m = k; sub(/^.*\//, "", m); l[++n] = $0; w[n] = m + 0; if (w[n] > 32) w[n] = 0 }
+        END { for (m = 32; m >= 0; m--) for (i = 1; i <= n; i++) if (w[i] == m) print l[i] }
+    ' "$CLIENTS_FILE")
+    [ -n "$clients" ] || return 0
+    printf '%s\n' "$clients" | grep -v '^;' > "$CLIENTS_FILE"
+    printf '%s\n' "$clients" | sed -n 's/^;//p' | while read -r _k _n; do
+        if [ -n "$_n" ]; then log_msg "WARNING: $_k in the device list is left out: that is one device with the mask of its network. Write ${_k%/*} for the device, or $_n for the whole network"
+        else log_msg "WARNING: $_k in the device list is left out: it cannot be read as a network. Write one like 192.168.50.0/24"; fi
+    done
+    return 0
 }
 
 # Has anything been downloaded: GeoIP or antifilter CIDRs, the GeoSite DB, a list by URL? (Until
@@ -7632,25 +7682,49 @@ _ask_v4(){ export RES_OPTIONS='timeout:1 attempts:3'; resolve_domain_v4 "$@"; }
 # DNS server as all the others, and with "DNS via tunnel" on that is the one of the VPN. Field 1.5.34: every
 # probe through the tunnel was fine, and Russian sites opened on one exit of five. So four of them, each with
 # DNS servers of an operator of its own, the way a device at home gets to them: the answer of the router's DNS,
-# then a connection to that address past the tunnel. Where that fails, the address the DNS server on the WAN
-# has for the name is tried as well: if that one opens, the DNS server is to blame and nothing else.
+# then a connection to that address past the tunnel, and for comparison what the DNS server on the WAN says.
+# Two things can be wrong with the first answer. There is none, or it does not open and the other one does:
+# then the site is dead for everybody who takes it past the VPN. Or it stands on a Geo list and the other one
+# does not (some VPNs name an address of their own proxies): then Geo devices take the site into the VPN. The
+# second one alone is what the tester saw: nobody else had any trouble.
 # Jobs in the scratch directory of diag_tunnel_probes: own-<name> / wan-<name> = what the two DNS servers say
 # (started by _direct_ask, together with the lookups of the Geo domains), go-<name> / alt-<name> = the connections.
-_direct_ip(){ head -n 1 "$_pd/$1.out" 2>/dev/null | grep '^[0-9][0-9.]*$'; }      # the first address, or rc 1
+# <job>.res = it has come to an end in its wave; what a job that was cut off writes later does not count.
+_direct_ip(){ [ -e "$_pd/$1.res" ] && head -n 1 "$_pd/$1.out" 2>/dev/null | grep '^[0-9][0-9.]*$'; }      # the first address, or rc 1
 _direct_go(){ _probe_job "$1" curl -s -o /dev/null -w '%{http_code}' --resolve "$2:443:$3" --connect-timeout 3 --max-time 4 "https://$2/"; }
-_direct_kept(){ local _f; for _f in "$_pd/$1"-*.rc; do [ ! -e "$_f" ] || mv "$_f" "${_f%.rc}.res"; done; _probe_new; }      # this wave is over
+_direct_kept(){ local _f; for _f in "$_pd"/*-*.rc; do [ ! -e "$_f" ] || mv "$_f" "${_f%.rc}.res"; done; _probe_new; }      # this wave is over
 _direct_ok(){ [ "$(cat "$_pd/$1.res" 2>/dev/null)" = 0 ]; }
 _direct_ask(){
     local _q
-    _direct_names="ya.ru dzen.ru e1.ru kontur.ru"
+    _direct_names="ya.ru dzen.ru e1.ru kontur.ru"; _direct_pid=$(pidof dnsmasq 2>/dev/null)
     _direct_wan=$(sed -n -e 's/^server=\([0-9.]*\)$/\1/p' -e 's/^nameserver *\([0-9.]*\)$/\1/p' /tmp/resolv.dnsmasq /tmp/resolv.conf 2>/dev/null | head -n 1)
     for _q in $_direct_names; do
         _probe_job "own-$_q" _ask_v4 "$_q" "$_nsq"
         if [ -n "$_direct_wan" ]; then _probe_job "wan-$_q" _ask_v4 "$_q" "$_nsq" "$_direct_wan"; fi
     done
 }
+# The Geo policies that send this address into the VPN, of those that a device or the default uses.
+_direct_vpn(){
+    local _id _r="" _ref
+    for _id in $(geo_ids); do
+        if [ "$_id" = 1 ]; then _ref=vpn_geo; else _ref="vpn_geo_$_id"; fi
+        case "$_used" in *" $_ref "*) ;; *) continue ;; esac
+        case "$(analyze_verdict "$_ref" "$1")" in geo|vpn) _r="$_r $_id" ;; esac
+    done
+    echo "$_r"
+}
+# Is it the name itself that policy $2 sends into the VPN? Then any address dnsmasq gives for it goes that way. (The most exact line counts.)
+_direct_by_name(){
+    local _l _set
+    if [ "$(geo_mode "$2")" = direct ]; then _set=$(geo_exc_ipset "$2"); else _set=$(geo_ipset "$2"); fi
+    _l=$(grep -F "/$1/" "$DNSMASQ_AWG_CONF" 2>/dev/null | grep -m 1 '^ipset=') || _l=$(grep -F "/${1#*.}/" "$DNSMASQ_AWG_CONF" 2>/dev/null | grep -m 1 '^ipset=')
+    case ",${_l##*/}," in *",$_set,"*) return 0 ;; esac
+    return 1
+}
 diag_direct_sites(){
-    local _q _ip _alt _id _s _in _dns=0 _ended=""
+    local _q _ip _alt _id _s _in _way _dns=0 _moved=0 _ex="" _ended="" _any="" _used
+    _used=" $(get_setting awg_default_policy) $(awk -F, '{ gsub(/[ \t\r]/, "", $3); print $3 }' "$CLIENTS_FILE" 2>/dev/null | tr '\n' ' ') "
+    [ -n "$_direct_pid" ] && [ "$_direct_pid" = "$(pidof dnsmasq 2>/dev/null)" ] || _direct_pid=new      # started anew while the names were asked
     echo "  sites past the tunnel (the router's DNS answer, then a connection to it over the WAN):"
     if [ -f "$TUNNEL_DNS_FLAG" ]; then
         echo "    names are asked at : $(tunnel_dns_ips), through the tunnel (\"DNS via tunnel\" is on: every name of every device)"
@@ -7658,26 +7732,23 @@ diag_direct_sites(){
         echo "    names are asked at : the firmware's DNS servers (${_direct_wan:-?} …)"
     fi
     for _q in $_direct_names; do [ -z "$_nsq" ] && [ ! -e "$_pd/own-$_q.rc" ] || _ended="$_ended $_q "; done
-    _probe_new
+    _direct_kept
     for _q in $_direct_names; do _ip=$(_direct_ip "own-$_q") && _direct_go "go-$_q" "$_q" "$_ip"; done
     [ $_pjobs = 0 ] || _probe_wait 5
-    _direct_kept go
+    _direct_kept
     for _q in $_direct_names; do
         _direct_ok "go-$_q" && continue
         _alt=$(_direct_ip "wan-$_q") && [ "$_alt" != "$(_direct_ip "own-$_q")" ] && _direct_go "alt-$_q" "$_q" "$_alt"
     done
     [ $_pjobs = 0 ] || _probe_wait 5
-    _direct_kept alt
+    _direct_kept
     for _q in $_direct_names; do
-        _ip=$(_direct_ip "own-$_q"); _alt=$(_direct_ip "wan-$_q"); _in=""
-        if [ -n "$_ip" ]; then
-            for _id in $(geo_ids); do
-                [ "$_id" = 1 ] && _s=vpn_geo || _s="vpn_geo_$_id"
-                case "$(analyze_verdict "$_s" "$_ip")" in geo|vpn) _in="$_in $_id" ;; esac
-            done
-        fi
+        _ip=$(_direct_ip "own-$_q"); _alt=$(_direct_ip "wan-$_q"); _in=""; _any="$_any$_ip"
+        if [ -n "$_alt" ] && grep -qxF "$_alt" "$_pd/own-$_q.out" 2>/dev/null; then _alt=$_ip; fi      # the same addresses, in another order
+        [ -z "$_ip" ] || _in=$(_direct_vpn "$_ip")
         if _direct_ok "go-$_q"; then _s="opens (http $(cat "$_pd/go-$_q.out" 2>/dev/null))"
         elif [ -n "$_ip" ]; then _s=$(_curl_rc "$(cat "$_pd/go-$_q.res" 2>/dev/null)")
+        elif echo "$_q" > "$_pd/blk.q"; [ -n "$(blk_covers "$_pd/blk.q")" ]; then _s="blocked by your own lists"; _alt=""
         elif [ "${_ended#* $_q }" != "$_ended" ]; then _s="NO ADDRESS"
         else _s="the lookup did not end in time, which proves nothing"; fi
         if ! _direct_ok "go-$_q" && [ -n "$_alt" ] && [ "$_alt" != "$_ip" ]; then
@@ -7686,15 +7757,46 @@ diag_direct_sites(){
                 case "$_ip$_ended" in [0-9]*|*" $_q "*) _dns=$((_dns + 1)) ;; esac
             else _s="$_s; the DNS server on the WAN says $_alt, which does not open either"; fi
         fi
-        echo "    $_q${_ip:+ -> $_ip} : $_s${_in:+ [Geo policy$_in sends this address into the VPN]}"
+        if [ -n "$_in" ]; then
+            _s="$_s [Geo policy$_in sends this address into the VPN"
+            if [ -n "$_alt" ] && [ "$_alt" != "$_ip" ]; then
+                _way=" $(_direct_vpn "$_alt") "
+                for _id in $_in; do
+                    case "$_way" in *" $_id "*) continue ;; esac
+                    if _direct_by_name "$_q" "$_id"; then _s="$_s: the name is on its lists"; continue; fi
+                    _s="$_s, but not $_alt, the answer of the DNS server on the WAN"
+                    _moved=$((_moved + 1)); [ -n "$_ex" ] || _ex="$_q -> $_ip"; break
+                done
+            fi
+            _s="$_s]"
+        fi
+        echo "    $_q${_ip:+ -> $_ip} : $_s"
     done
-    [ $_dns -ge 2 ] || return 0
-    _s="gave no usable address for $_dns of 4 sites that go past the tunnel"
-    if [ "$1" = mute ]; then _s="had an answer for none of the names, not even for the Geo domains"; fi
-    if [ -f "$TUNNEL_DNS_FLAG" ]; then
-        _direct_note="the DNS servers of the VPN ($(tunnel_dns_ips)) $_s, the DNS server on the WAN did. \"DNS via tunnel\" is on, so such sites open on no device that asks the router. Switch it off, press Apply, then Stop and Start; or use another exit of the VPN."
+    [ $_dns -ge 2 ] || [ $_moved -ge 2 ] || return 0
+    if ! pidof dnsmasq >/dev/null 2>&1; then
+        _direct_note="dnsmasq, the router's own DNS, is not running: no device at home gets an address for any name. Press Stop and Start, or restart the router."
+        return 0
+    fi
+    if [ $_dns -ge 2 ] && [ "$_direct_pid" = new ]; then
+        echo "    (dnsmasq was started anew while the names were asked: an address that is missing above proves nothing, run the report again)"
+        [ $_moved -ge 2 ] || return 0
+        _dns=0
+    fi
+    if [ $_dns -lt 2 ]; then
+        _s="named addresses for $_moved of 4 Russian sites that your Geo lists send into the VPN (for example $_ex), the DNS server on the WAN names others, which go past it"
+        _way="Geo devices take such sites through the VPN"
+    elif [ "$1" = mute ] && [ -z "$_any" ]; then
+        _s="had an answer for none of the names, not even for the Geo domains, the DNS server on the WAN did"
+        _way="nothing opens by its name on a device that asks the router"
     else
-        _direct_note="the router's DNS $_s, the DNS server on the WAN did (AdGuard Home, or DNS servers of your own in between?)."
+        _s="gave no usable address for $_dns of 4 sites that go past the tunnel, the DNS server on the WAN did"
+        _way="such sites do not open on devices that take them past the VPN"
+        [ $_moved -lt 2 ] || _way="$_way, and Geo devices take $_moved of the four through it"
+    fi
+    if [ -f "$TUNNEL_DNS_FLAG" ]; then
+        _direct_note="the DNS servers of the VPN ($(tunnel_dns_ips)) $_s. \"DNS via tunnel\" is on, so $_way. Switch it off, press Apply, then Stop and Start; or use another exit of the VPN."
+    else
+        _direct_note="the router's DNS $_s (AdGuard Home, or DNS servers of your own in between?), so $_way."
     fi
     return 0
 }
@@ -7711,7 +7813,7 @@ diag_direct_sites(){
 diag_tunnel_probes(){
     local _addr _hosts _h _n _k _mtu _big _pd _pjobs _cw _curl=0 _dom _q _ln _sets _s _ip _side _bulk
     local _p_icmp_ok=0 _p_icmp_fail=0 _p_tcp_ok=0 _p_tcp_conn=0 _p_tls_stall=0 _p_dns_fail=0 _p_cert_fail=0
-    local _p_big_fail=0 _p_bulk_ok=0 _p_bulk_slow=0 _p_bulk_stall=0 _p_wan_ok=0 _direct_note="" _direct_names="" _direct_wan="" _mute="" _nsq="-querytype=A"
+    local _p_big_fail=0 _p_bulk_ok=0 _p_bulk_slow=0 _p_bulk_stall=0 _p_wan_ok=0 _direct_note="" _direct_names="" _direct_wan="" _direct_pid="" _mute="" _nsq="-querytype=A"
     echo "--- live probes THROUGH the tunnel (from the router; every line is one real test) ---"
     if ! is_running; then
         echo "  (tunnel not running — nothing to probe)"
@@ -7812,7 +7914,7 @@ diag_tunnel_probes(){
     # be a false alarm — a miss on all of them is not. Lookups run as jobs: a dead resolver
     # must not hold the report for a timeout per name. Those of the sites past the tunnel, which
     # come next in the report, run along with them.
-    _probe_new
+    _probe_new; _n=0
     if [ "$_curl" = 1 ]; then _direct_ask; fi
     if [ -f "$DNSMASQ_AWG_CONF" ] && grep -q '^ipset=' "$DNSMASQ_AWG_CONF" 2>/dev/null; then
         echo "  geo domain -> ipset (the router's own DNS answer, looked up in the rule's set):"
@@ -7836,6 +7938,7 @@ diag_tunnel_probes(){
                 _ip=$(head -n 1 "$_pd/dns$_k.out" 2>/dev/null)
                 case "$_ip" in
                     ''|*[!0-9.]*)
+                        [ -n "$_nsq" ] || [ -e "$_pd/dns$_k.rc" ] || _mute=""      # cut off, which proves nothing
                         echo "    $_q : no IPv4 answer from the router DNS$([ -e "$_pd/dns$_k.rc" ] || echo ' (the lookup did not finish in 6 s)')" ;;
                     *)  _mute=""
                         for _s in $(printf '%s' "$_sets" | tr ',' ' '); do
@@ -7852,7 +7955,7 @@ diag_tunnel_probes(){
         fi
     fi
     if [ "$_curl" = 1 ]; then
-        [ -n "$_n" ] && [ "$_n" != 0 ] || _probe_wait 6      # no Geo domains whose lookups would have been waited for
+        [ "$_n" != 0 ] || _probe_wait 6      # no Geo domains whose lookups would have been waited for
         diag_direct_sites $_mute
     fi
     rm -rf "$_pd" 2>/dev/null
@@ -7866,7 +7969,7 @@ diag_tunnel_probes(){
         echo "  NOTE: server certificates were not accepted (curl 60) — almost always a router clock that never synced (check the date at the top of this report). The verified HTTPS probes could not run and say nothing about the tunnel."
     fi
     _side="If a LAN device still fails, look on its side of the router: its policy, its DNS (DoH/DoT past the router), IPv6, a DPI-bypass tool or a firewall on the device — a geo device also has a row in the marked-packets list above."
-    if [ -n "$_direct_note" ]; then echo "  NOTE: $_direct_note"; _side="Sites that do not open although they go past the tunnel: see the NOTE on DNS above."; fi
+    if [ -n "$_direct_note" ]; then echo "  NOTE: $_direct_note"; _side="Russian sites that do not open: see the NOTE on DNS above."; fi
     if [ $((_p_bulk_ok + _p_bulk_slow)) -gt 0 ]; then _bulk=" and bulk traffic"; else _bulk=" (the bulk transfer could not be completed — see its lines)"; fi
 
     # One line a human can act on. Conservative: it names what the probes above showed and
@@ -10471,7 +10574,7 @@ analyze_dns_log_off(){
 analyze_build_map(){
     if [ ! -f "$ANALYZE_DNS_LOG" ]; then : > "$ANALYZE_MAP" 2>/dev/null; return; fi
     awk '
-        { id = ""; for (i = 1; i <= NF; i++) if ($i ~ /^dnsmasq\[/) { id = $(i + 1); break } }
+        { sub(/ \([^()]*\)$/, ""); id = ""; for (i = 1; i <= NF; i++) if ($i ~ /^dnsmasq\[/) { id = $(i + 1); break } }      # "(DNSSEC signed)"
         / query\[/ { for (i = 1; i <= NF; i++) if ($i ~ /^query\[/) { q[id] = $(i + 1); break }; next }
         / is [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {
             ip=$NF; name=(id in q) ? q[id] : $(NF-2);
@@ -10542,6 +10645,7 @@ analyze_dns_queries(){
     [ -r "$ANALYZE_DNS_LOG" ] || return 0
     awk -v ip="$ip" '
         {
+            sub(/ \([^()]*\)$/, "")           # "(DNSSEC signed)", "(EDE: ...)"
             id="";
             for(i=1;i<=NF;i++){ if($i ~ /^dnsmasq\[/){ id=$(i+1); break } }
             if(id==""){ next }
@@ -10562,9 +10666,10 @@ analyze_dns_queries(){
                 }
                 if($i=="config" && $(i+2)=="is" && $(i+3)=="NXDOMAIN") nx[d[id]]=1;
                 if(v4[id] && $(i+2)=="is" && $(i+3) ~ /^(NXDOMAIN|NODATA)/) none[d[id]]=1;
+                if(v4[id] && $(i+2)=="is" && $(i+3) ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) got[d[id]]=1;
             }
         }
-        END{ for(k=1;k<=n;k++){ q=ord[k]; s=ips[q]; if(s=="" && (q in dup)){ s=all[q]; if(q in nall) none[q]=1 }; sub(/^,/,"",s); print q"\t"(s==""?"-":s)"\t"((q in nx)?((q in asked)?"nx":"nxo"):(s!=""||!(q in asked))?"-":(q in none)?"none":"wait") } }
+        END{ for(k=1;k<=n;k++){ q=ord[k]; s=ips[q]; if(s=="" && (q in dup)){ s=all[q]; if(q in nall) none[q]=1 }; sub(/^,/,"",s); print q"\t"(s==""?"-":s)"\t"((q in nx)?((q in asked)?"nx":"nxo"):(s!=""||!(q in asked)||(q in got))?"-":(q in none)?"none":"wait") } }
     ' "$ANALYZE_DNS_LOG"
 }
 
@@ -11362,6 +11467,9 @@ do_watchdog(){
     elif ! pidof amneziawg-go >/dev/null 2>&1; then
         reason="amneziawg-go process dead"
     elif ! tunnel_alive; then
+        # Stopped or started anew during the probe: this round is about a tunnel that is no more. (Below that would
+        # be noticed as well, but not before the route to the VPN server had been pinned again.)
+        gen_current_is "$_wgen" || return 0
         # Before a full teardown, try the cheap WAN-renumber heal: a stale endpoint gateway
         # (PPPoE re-dial / DHCP renumber) black-holes the handshake. Re-pin and re-probe.
         if repin_endpoint_route && tunnel_alive; then

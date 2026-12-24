@@ -700,6 +700,12 @@ X
     echo 'server=/ru/9.9.9.9' >> /jffs/configs/dnsmasq.conf.add; service restart_dnsmasq
     is 'the way out that keeps the option: a line of the user, who asks somebody else about .ru' "$(everybody) $(visit A yt.example)" 'isp isp isp  vpn'
     sed -i '/^server=/d' /jffs/configs/dnsmasq.conf.add; service restart_dnsmasq; is '…and without it again' "$(visit D ya.ru)" nodns
+    # The other kind, and what the tester had: an address of the VPN's own proxies, the same one for sites on the lists. It
+    # opens, but the Geo device takes it through the VPN, and nobody else sees that anything is wrong.
+    kill $(cat /tmp/vpn.pid); sed -i 's#^server=/ru/.*#address=/ru/192.0.2.77#; s#^address=/yt.example/.*#address=/yt.example/192.0.2.77#' /tmp/vpn.conf
+    ip netns exec S /tmp/bin/updns -C /tmp/vpn.conf --pid-file=/tmp/vpn.pid; service restart_dnsmasq
+    is 'the same address for a site on the lists and for Russian ones' "$(visit A yt.example) / $(everybody)" 'vpn / vpn isp isp '
+    report; is '…and the report says it' "$(grep -c '\.ru -> 192.0.2.77 : opens (http 200) \[Geo policy 1 sends this address into the VPN, but not 192.0.2.250' /tmp/report) $(grep -c 'NOTE: the DNS servers of the VPN (100.64.0.1) named addresses for 4 of 4 Russian sites' /tmp/report)" '4 1'
     with 0; is 'the option is off' "$(everybody) $(visit A yt.example)" 'isp isp isp  vpn'
     report; is '…and so says the report' "$(grep -c '\.ru -> 192.0.2.250 : opens (http 200)' /tmp/report) $(grep -c NOTE: /tmp/report)" '4 0'
 }
@@ -729,18 +735,46 @@ X
     ip link set tun21 down; ip addr flush dev tun21; is 'the VPN server of the firmware is off: its route has gone with it' "$(ip route show table 300 | grep -c tun21)" 0
     remote; router do_watchdog >/dev/null 2>&1; settle; is '…on again: the next round of the watchdog puts it back' "$(reach)" "$all"
     r=$(ip route show table 300); router do_watchdog >/dev/null 2>&1; settle; is '…and the one after that has nothing to do' "$([ "$r" = "$(ip route show table 300)" ] && echo same)" same
-    # A row of the device list may name a whole network
+    # A row of the device list may name a whole network. It goes by the marks, and the row of a device in it counts more.
+    rules(){ ip rule | grep -c 'from 192.168.[56]0.0/24'; }
     settings <<X
 awg_default_policy direct
 awg_clients 192.168.60.0/24,guests,vpn_all,
 awg_watchdog_hosts 192.0.2.10
 X
-    apply; is 'the guests as one row: all traffic' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24 lookup 300')" 'vpn 1'
-    apply; is '…and after another Apply' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24 lookup 300')" 'vpn 1'
+    apply; is 'the guests as one row: all traffic' "$(go G tcp 5.0.0.9) $(go D tcp 5.0.0.9) $(rules)" 'vpn isp 0'
+    apply; is '…and after another Apply' "$(go G tcp 5.0.0.9) $(go D tcp 5.0.0.9) $(rules)" 'vpn isp 0'
     sed -i 's/,vpn_all,/,direct,/; s/^awg_default_policy.*/awg_default_policy vpn_all/' /jffs/addons/custom_settings.txt
-    apply; is '…directly, against the default policy' "$(go G tcp 5.0.0.9) $(go D tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24')" 'isp vpn 1'
+    apply; is '…directly, against the default policy' "$(go G tcp 5.0.0.9) $(go D tcp 5.0.0.9)" 'isp vpn'
     sed -i 's/^awg_clients.*/awg_clients /' /jffs/addons/custom_settings.txt
-    apply; is '…and the row is gone, with its rule' "$(go G tcp 5.0.0.9) $(ip rule | grep -c 'from 192.168.60.0/24')" 'vpn 0'
+    apply; is '…and the row is gone' "$(go G tcp 5.0.0.9)" 'vpn'
+    for c in 'direct vpn_all' 'vpn_geo direct' 'vpn_all direct'; do
+        settings <<X
+awg_default_policy ${c% *}
+awg_clients 192.168.50.0/24,home,${c#* },;192.168.50.10,laptop,vpn_geo,;192.168.50.11,tv,direct,;192.168.50.12,ps,vpn_all,
+awg_geo_custom_ips 9.0.0.0/8
+awg_watchdog_hosts 192.0.2.10
+awg_webrtc vpn
+X
+        apply; [ "${c#* }" = direct ] && n=isp || n=vpn
+        is "default ${c% *}, the home network ${c#* }: each device goes by its own row, the others by the network's" \
+            "$(go A tcp 9.0.0.9) $(go A tcp 5.0.0.9) $(go A stun 5.0.0.9) $(go B tcp 9.0.0.9) $(go C tcp 5.0.0.9) $(go D tcp 9.0.0.9) $(go D tcp 5.0.0.9)" "vpn isp vpn isp vpn $n $n"
+        is '…and the router itself stays out of it' "$(ip route get 5.0.0.9 from 192.168.50.1 | grep -c awg0) $(rules)" '0 0'
+    done
+    settings <<X
+awg_default_policy direct
+awg_clients 192.168.50.0/24,home,vpn_all,;192.168.50.8/30,two,direct,;192.168.50.13/24,mask,direct,
+awg_watchdog_hosts 192.0.2.10
+X
+    apply; is 'a smaller network counts more than the one around it, and a device with the mask of its network takes nobody along' "$(go A tcp 5.0.0.9) $(go C tcp 5.0.0.9) $(go D tcp 5.0.0.9)" 'isp vpn vpn'
+    settings <<X
+awg_default_policy direct
+awg_clients 192.168.50.0/24,home,vpn_geo,;192.168.50.12,ps,vpn_all,
+awg_geo_custom_ips 9.0.0.0/8
+awg_watchdog_hosts 192.0.2.10
+awg_webrtc block
+X
+    apply; is 'STUN is refused to the Geo devices of a network, not to one that goes into the VPN as a whole' "$(go C stun 5.0.0.9) $(go D stun 5.0.0.9 | cut -d' ' -f1) $(go D tcp 9.0.0.9)" 'vpn none vpn'
 }
 
 . /src/tests/lab/limiter.sh

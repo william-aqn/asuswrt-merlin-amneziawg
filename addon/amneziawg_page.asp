@@ -854,7 +854,7 @@ en: {
     LBL_TUNNEL_DNS_TH: "DNS via tunnel",
     LBL_TUNNEL_DNS: "Route the whole LAN's DNS through the tunnel to the servers above while the VPN is up (needs DNS interception ON — inert in compatibility mode; defeats ISP DNS poisoning)",
     HINT_DNS: "used by “DNS via tunnel” below; empty = firmware DNS",
-    HINT_TUNNEL_DNS: "The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them.",
+    HINT_TUNNEL_DNS: "The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them, or name other addresses.",
     HINT_NO_DNS_HTML: "<summary>Compatibility mode: disables AmneziaWG's DNS interception (port :53) so it can't clash with a co-resident DPI/proxy tool. ON by default for new installs. <u>Details</u></summary>Keep it on if <b>zapret2</b>, <b>Xray/XRAYUI</b> (v2ray, sing-box) or <b>b4</b> runs alongside — otherwise a DNS conflict can leave the network without internet. Geo by IP (GeoIP/antifilter) keeps working; geo by domains keeps working for clients that use the router as their DNS — only clients with a hardcoded external resolver lose domain-geo. A nearby zapret2 / Xray / v2ray / sing-box / b4 or NFQUEUE/TPROXY (iptables or nft) footprint also disables interception automatically even without this checkbox. Note: this only resolves the DNS conflict — with the «VPN — all traffic» policy, routing still takes the proxy's traffic, so for compatibility choose «Direct» or «VPN — Geo only».",
     TH_AUTOSTART: "Autostart",
     LBL_AUTOSTART: "Start the tunnel automatically after a router reboot",
@@ -1386,7 +1386,7 @@ ru: {
     LBL_TUNNEL_DNS_TH: "DNS через туннель",
     LBL_TUNNEL_DNS: "Пускать DNS-запросы всей сети через туннель на указанные выше серверы, пока VPN запущен (нужен включённый перехват DNS — в режиме совместимости не действует; защищает от DNS-подмены провайдером)",
     HINT_DNS: "используется опцией «DNS через туннель» ниже; пусто = DNS прошивки",
-    HINT_TUNNEL_DNS: "Адреса сайтов, которые идут мимо VPN, тоже спрашиваются у этих серверов. Если с этой опцией не открываются российские сайты, снимите галочку: DNS вашего VPN может на них не отвечать.",
+    HINT_TUNNEL_DNS: "Адреса сайтов, которые идут мимо VPN, тоже спрашиваются у этих серверов. Если с этой опцией не открываются российские сайты, снимите галочку: DNS вашего VPN может на них не отвечать или давать другие адреса.",
     HINT_NO_DNS_HTML: "<summary>Режим совместимости: отключает перехват DNS (порт :53) у AmneziaWG, чтобы он не конфликтовал с соседней DPI/прокси-утилитой. Для новых установок включён по умолчанию. <u>Подробнее</u></summary>Держите включённым, если рядом работает <b>zapret2</b>, <b>Xray/XRAYUI</b> (v2ray, sing-box) или <b>b4</b> — иначе конфликт DNS может оставить сеть без интернета. Geo по IP (GeoIP/antifilter) продолжает работать; geo по доменам работает для клиентов, использующих роутер как DNS — только клиенты с жёстко прописанным внешним резолвером теряют geo по доменам. Обнаруженный рядом zapret2 / Xray / v2ray / sing-box / b4 или след NFQUEUE/TPROXY (iptables или nft) тоже отключает перехват автоматически даже без этой галочки. Важно: галочка решает только конфликт по DNS — при политике «VPN — весь трафик» маршрутизация всё равно заберёт трафик прокси, поэтому для совместимости выбирайте «Напрямую» или «VPN — только Geo».",
     TH_AUTOSTART: "Автозапуск",
     LBL_AUTOSTART: "Автоматически запускать туннель после перезагрузки роутера",
@@ -6832,7 +6832,7 @@ function initAutocomplete(id, src){
                 <tr>
                     <th data-i18n="LBL_TUNNEL_DNS_TH">DNS via tunnel</th>
                     <td><label><input type="checkbox" id="awg_tunnel_dns"> <span data-i18n="LBL_TUNNEL_DNS" style="color:#FFCC00;">Route the whole LAN's DNS through the tunnel to the servers above while the VPN is up (needs DNS interception ON — inert in compatibility mode; defeats ISP DNS poisoning)</span></label>
-                        <div class="awg-hint" data-i18n="HINT_TUNNEL_DNS">The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them.</div></td>
+                        <div class="awg-hint" data-i18n="HINT_TUNNEL_DNS">The addresses of sites that go past the VPN are asked at these servers too. If Russian sites do not open with this option on, untick it: the DNS of your VPN may not answer for them, or name other addresses.</div></td>
                 </tr>
                 </table>
 

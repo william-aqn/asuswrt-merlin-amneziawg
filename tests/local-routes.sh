@@ -54,13 +54,15 @@ default via 100.64.0.1 dev eth0
 192.168.101.0/24 dev br1 proto kernel scope link src 192.168.101.1
 192.168.52.0/24 dev br52 proto kernel scope link src 192.168.52.1
 192.168.2.0/24 dev wl0.1 proto kernel scope link src 192.168.2.1
+192.168.2.0/24 dev wl1.1 proto kernel scope link src 192.168.2.2 metric 5
 203.0.113.9 via 100.64.0.1 dev eth0
 X
 echo '# the networks of the home, and nothing that leads outside'; local_routes_sync; echo "rc $?"
 echo '# once more'; local_routes_sync
-echo '# a home without any'; grep -v 'dev \(wgs1\|tun21\|br1\|br52\|wl0.1\)' "$T/main" > "$T/few"; cat "$T/few" > "$T/main"; local_routes_sync
+echo '# a home without any'; grep -v 'dev \(wgs1\|tun21\|br1\|br52\|wl[01].1\)' "$T/main" > "$T/few"; cat "$T/few" > "$T/main"; local_routes_sync
 echo '# the tables cannot be listed'; ip(){ [ "$2" != show ] || return 2; echo "+ $*"; }; local_routes_sync; echo "rc $?"
 EOF
+grep -q 'wl1.1' "$TEST_TMP/case.sh" || fail 'the second way to one network is not in the table'
 run_case routes
 assert_eq "$(cat "$TEST_TMP/result")" '# the networks of the home, and nothing that leads outside
 + 10.6.0.2 dev wgs1 table 300
@@ -82,20 +84,80 @@ for _f in setup_firewall heal_base_rules; do
 done
 echo 'PASS: a network that comes later is seen to as well'
 
-# 3. Строка списка устройств может назвать целую сеть: её правило не считается устаревшим -----------------
-{ echo 'wanted(){'; extract setup_firewall | sed -n '/^        if \[ -f "\$CLIENTS_FILE" \]; then$/,/^        fi$/p'; echo '}'; } > "$TEST_TMP/case.sh"
+# 3. Строка списка устройств может назвать целую сеть. Она работает метками, после устройств: правило ip rule на всю
+#    сеть было бы сильнее строки устройства из неё и забирало бы в туннель ответы самого роутера ------------------
+{ extract save_clients; extract server_peer_policy_entries; echo 'wanted(){'; extract setup_firewall | sed -n '/^        if \[ -f "\$CLIENTS_FILE" \]; then$/,/^        fi$/p'; echo '}'
+  echo 'rules(){'; extract setup_firewall | sed -n '/^    # --- Per-device rules/,/^    # --- Default policy/p'; echo '}'; } > "$TEST_TMP/case.sh"
 grep -q 'prio 97' "$TEST_TMP/case.sh" || fail 'the list of the wanted ip rules was not found in setup_firewall'
 cat >> "$TEST_TMP/case.sh" <<'EOF'
-RT_TABLE=300; CLIENTS_FILE="$TEST_TMP/clients"
-printf '%s\n' '192.168.50.11,tv,direct,' '192.168.60.0/24,guests,vpn_all,' '192.168.61.0/24,office,direct,' '192.168.50.12,ps,vpn_all,AA:BB:CC:DD:EE:FF' '192.168.50.x,typo,vpn_all,' '192.168.50.13,phone,vpn_geo,' > "$CLIENTS_FILE"
-for default_policy in direct vpn_geo; do echo "# $default_policy"; wanted; done
+RT_TABLE=300; AWG_CHAIN=AWG; FWMARK=0x100; CLIENTS_FILE="$TEST_TMP/clients"
+get_setting(){ [ "$1" != awg_clients ] || echo "$ROWS"; }
+log_msg(){ case "$*" in WARNING*) echo "$*" ;; esac; }; geo_policy_of_ref(){ echo 1; }; geo_mode(){ echo vpn; }; emit_geo_rules(){ shift; echo "chain: $* -> Geo"; }
+chain_ipt(){ echo "chain: $*"; }; ip_rule_replace(){ echo "rule: $*"; }
+say(){ for default_policy in direct vpn_geo; do echo "# default $default_policy: $1"; ROWS=$2; save_clients; rules; echo '- wanted'; wanted; done; }
+say 'networks and devices in them' '192.168.50.0/24,home,vpn_all;192.168.61.0/24,office,direct;192.168.50.11,tv,direct;192.168.50.12,ps,vpn_all;192.168.50.13,phone,vpn_geo'
+say 'no network' '192.168.50.11,tv,direct;192.168.50.x,typo,vpn_all'
+echo '# the more exact row counts more'; ROWS='0.0.0.0/0,all,direct;192.168.50.0/24,home,vpn_all;192.168.50.7,cam,direct;192.168.50.128/25,iot,direct;192.168.50.9/32,tv,vpn_geo;192.168.0.0/16,x,direct;192.168.60.0/24,guests,vpn_all;10.0.0.0/8,y,direct'; save_clients; cat "$CLIENTS_FILE"
+echo '# one device with the mask of its network'; default_policy=vpn_geo; ROWS=' 192.168.50.11/24 ,tv, direct;192.168.50.12/24,ps,vpn_all;192.168.50.13/24,phone,vpn_geo;192.168.50.130/25,x,direct;192.168.50.128/25,iot,direct;192.168.50.0/33,typo,direct;192.168.300.0/24,typo,vpn_all;192.168.60.0/255.255.255.0,mask,vpn_all;192.168.50.14/24,pc,direct,AA:BB:CC:DD:EE:FF;192.168.50.15,laptop,direct'; save_clients; rules; echo '- wanted'; wanted
+echo '# nothing else in the list'; ROWS='192.168.50.11/24,tv,direct'; save_clients; echo "[$(cat "$CLIENTS_FILE")]"
+echo '# awk is of no use'; awk(){ return 139; }; ROWS='192.168.50.0/24,home,vpn_all;192.168.50.11,tv,direct'; save_clients; cat "$CLIENTS_FILE"
 EOF
 run_case rows
-assert_eq "$(cat "$TEST_TMP/result")" '# direct
-from 192.168.60.0/24 lookup 300 prio 99
-# vpn_geo
+assert_eq "$(cat "$TEST_TMP/result")" '# default direct: networks and devices in them
+chain: -A AWG -s 192.168.50.11 -j RETURN
+rule: from 192.168.50.12 lookup 300 prio 99
+chain: -s 192.168.50.13 -> Geo
+chain: -A AWG -s 192.168.50.0/24 -j MARK --set-mark 0x100
+chain: -A AWG -s 192.168.61.0/24 -j RETURN
+- wanted
+from 192.168.50.12 lookup 300 prio 99
+# default vpn_geo: networks and devices in them
+chain: -A AWG -s 192.168.50.11 -j RETURN
+rule: from 192.168.50.11 lookup main prio 97
+rule: from 192.168.50.12 lookup 300 prio 99
+chain: -s 192.168.50.13 -> Geo
+chain: -A AWG -s 192.168.50.0/24 -j MARK --set-mark 0x100
+chain: -A AWG -s 192.168.61.0/24 -j RETURN
+- wanted
 from 192.168.50.11 lookup main prio 97
-from 192.168.60.0/24 lookup 300 prio 99
-from 192.168.61.0/24 lookup main prio 97' 'the wanted rules'
-echo 'PASS: a row for a whole network keeps its rule'
+from 192.168.50.12 lookup 300 prio 99
+# default direct: no network
+rule: from 192.168.50.x lookup 300 prio 99
+- wanted
+# default vpn_geo: no network
+chain: -A AWG -s 192.168.50.11 -j RETURN
+rule: from 192.168.50.11 lookup main prio 97
+rule: from 192.168.50.x lookup 300 prio 99
+- wanted
+from 192.168.50.11 lookup main prio 97
+# the more exact row counts more
+192.168.50.7,cam,direct
+192.168.50.9/32,tv,vpn_geo
+192.168.50.128/25,iot,direct
+192.168.50.0/24,home,vpn_all
+192.168.60.0/24,guests,vpn_all
+192.168.0.0/16,x,direct
+10.0.0.0/8,y,direct
+0.0.0.0/0,all,direct
+# one device with the mask of its network
+WARNING: 192.168.50.11/24 in the device list is left out: that is one device with the mask of its network. Write 192.168.50.11 for the device, or 192.168.50.0/24 for the whole network
+WARNING: 192.168.50.12/24 in the device list is left out: that is one device with the mask of its network. Write 192.168.50.12 for the device, or 192.168.50.0/24 for the whole network
+WARNING: 192.168.50.130/25 in the device list is left out: that is one device with the mask of its network. Write 192.168.50.130 for the device, or 192.168.50.128/25 for the whole network
+WARNING: 192.168.50.0/33 in the device list is left out: it cannot be read as a network. Write one like 192.168.50.0/24
+WARNING: 192.168.300.0/24 in the device list is left out: it cannot be read as a network. Write one like 192.168.50.0/24
+WARNING: 192.168.60.0/255.255.255.0 in the device list is left out: it cannot be read as a network. Write one like 192.168.50.0/24
+chain: -A AWG -m mac --mac-source AA:BB:CC:DD:EE:FF -j RETURN
+chain: -A AWG -s 192.168.50.15 -j RETURN
+rule: from 192.168.50.15 lookup main prio 97
+chain: -A AWG -s 192.168.50.128/25 -j RETURN
+chain: -s 192.168.50.13/24 -> Geo
+- wanted
+from 192.168.50.15 lookup main prio 97
+# nothing else in the list
+WARNING: 192.168.50.11/24 in the device list is left out: that is one device with the mask of its network. Write 192.168.50.11 for the device, or 192.168.50.0/24 for the whole network
+[]
+# awk is of no use
+192.168.50.0/24,home,vpn_all
+192.168.50.11,tv,direct' 'rows of whole networks'
+echo 'PASS: a row for a whole network goes by the marks, behind the devices in it and the smaller networks; a device with a mask is no network'
 echo 'ALL PASS'

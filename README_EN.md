@@ -178,6 +178,8 @@ In Device Rules every device gets a policy:
 | **VPN: \<geo policy name\>** | Routing by the chosen geo policy (see below). There are as many of these entries as geo policies you created |
 | **Direct** | The device bypasses the VPN |
 
+Instead of the address of a device you can enter a whole subnet, for example `192.168.101.0/24` for the guest network (for "VPN: all traffic" and "Direct" since version 1.5.35). If a device of that subnet has a row of its own, that one counts.
+
 ### Geo policies (tabs)
 
 There can be several geo policies (up to 8) — they live in **tabs** (the "+ Add geo policy" button). Each tab has its own independent source set: **GeoIP**, **GeoSite**, **GeoCustom** (own domains/IPs/files/URLs) and **Geo Antifilter**. Which device uses which policy is chosen in Device Rules.
@@ -526,7 +528,7 @@ A: Press «Diagnostics». Since 1.5.30 the report tests the tunnel live (the `li
 
 **Q: Sites open through the VPN, but Russian ones do not, although they go direct?**
 
-A: Look at the option «DNS via tunnel» in the config. With it the router asks the DNS of your VPN for the addresses of all sites, those that go past the VPN included, and for every device at home. The DNS of some VPNs does not answer for Russian names, and that may depend on the country you have chosen. Untick it, press "Apply", then "Stop" and "Start", and reconnect the device to the Wi-Fi.
+A: Look at the option «DNS via tunnel» in the config. With it the router asks the DNS of your VPN for the addresses of all sites, those that go past the VPN included, and for every device at home. The DNS of some VPNs does not answer for Russian names or names other addresses, and that may depend on the country you have chosen. If your lists send such an address into the VPN, the Russian site goes there too, but only from devices with a geo policy. Untick it, press "Apply", then "Stop" and "Start", and reconnect the device to the Wi-Fi.
 - Russian sites open now -- that was it. If sites that go through the VPN stop opening instead, the DNS of your Internet provider fakes their addresses: set another DNS in the WAN settings;
 - you can keep the option if another DNS server is asked for the Russian names: add the line `server=/ru/su/xn--p1ai/77.88.8.8` to `/jffs/configs/dnsmasq.conf.add` and run `service restart_dnsmasq` over SSH;
 - since 1.5.35 "Diagnostics" checks this by itself (section `live probes`, lines `sites past the tunnel`), and the traffic analysis shows for which names DNS gave no answer.

@@ -392,7 +392,7 @@ assert_has "$R" "'all traffic' devices are routed by an ip rule, not marked" 'vp
 assert_has "$R" 'NONE — no packet has matched a MARK rule yet' 'no hits is said so'
 echo 'PASS: diag — full chain, per-rule counters, no silent cut'
 
-lib file_age_s file_older_than _probe_job _probe_new _probe_wait _curl_rc _probe_ping_line _probe_curl_line _ask_v4 _direct_ip _direct_go _direct_kept _direct_ok _direct_ask diag_direct_sites diag_tunnel_probes
+lib file_age_s file_older_than _probe_job _probe_new _probe_wait _curl_rc _probe_ping_line _probe_curl_line _ask_v4 _direct_ip _direct_go _direct_kept _direct_ok _direct_ask _direct_vpn _direct_by_name diag_direct_sites diag_tunnel_probes
 sed 's#/tmp/resolv\.#$TEST_TMP/resolv.#g' "$TEST_TMP/lib.sh" > "$TEST_TMP/lib2.sh"; mv "$TEST_TMP/lib2.sh" "$TEST_TMP/lib.sh"
 cat > "$TEST_TMP/probe-mock.sh" <<'EOF'
 IFACE=awg0; RT_TABLE=300; DNSMASQ_AWG_CONF="$TEST_TMP/dnsmasq_awg.conf"
@@ -456,26 +456,36 @@ curl(){
     esac
 }
 # $3 = the server that is asked: SITES is what the router's own DNS says to the four direct names, WANSITES the one on
-# the WAN. HANG = a lookup there that does not come to an end. MUTE = no answer for the Geo domains either.
+# the WAN. HANG = a lookup there that does not come to an end, LATE = one that does, but too late. MUTE = no answer
+# for the Geo domains either. SENDS = "<policy>=<address>": what the lists send into the VPN. BLOCKED = names on the own
+# block lists. NODNSMASQ = the router's DNS is not running, RESTARTED = it is started anew while the names are asked.
 resolve_domain_v4(){
     [ "$RES_OPTIONS" = 'timeout:1 attempts:3' ] || echo "without a limit: $*" >> "$TEST_TMP/unlimited"
     [ "$2" = "$([ -n "$CLASSIC" ] || echo '-querytype=A')" ] || echo "option [$2]: $*" >> "$TEST_TMP/unlimited"
+    if [ "${3:-127.0.0.1}" = 127.0.0.1 ]; then
+        [ -z "$RESTARTED" ] || echo 78 > "$TEST_TMP/pid"
+        case " $HANG " in *" $1 "*) command sleep 20; return ;; esac
+    fi
     case "$1" in
         ya.ru) _w=1 ;; dzen.ru) _w=2 ;; e1.ru) _w=3 ;; kontur.ru) _w=4 ;;
         www.youtube.com|www.instagram.com) if [ -n "$MUTE" ]; then echo '!R'; elif [ "$1" = www.youtube.com ]; then echo 142.250.1.1; else echo 157.240.1.1; fi; return ;;
         *) echo '!R'; return ;;
     esac
     if [ "${3:-127.0.0.1}" = 127.0.0.1 ]; then
-        case " $HANG " in *" $1 "*) command sleep 20; return ;; esac
+        case " $LATE " in *" $1 "*) trap '' TERM; command sleep 1.5 ;; esac
+        case " $BLOCKED " in *" $1 "*) return ;; esac
         set -- $SITES
     else [ "$3" = 192.0.2.53 ] || echo "asked $3?"; set -- $WANSITES; fi
     shift $((_w - 1)); [ "${1:--}" = - ] && echo '!R' || printf '%s\n' "$1" 203.0.113.99
 }
 nslookup(){ if [ -n "$CLASSIC" ]; then printf '%s\n' 'BusyBox v1.25.1' '' 'Usage: nslookup [HOST] [SERVER]'; return 1; fi; echo 'Name: localhost'; }
-SITES='192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4'; WANSITES=$SITES; REACHABLE=$SITES; HANG=""; MUTE=""; CLASSIC=""; rm -f "$TEST_TMP/unlimited"
+SITES='192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4'; WANSITES=$SITES; REACHABLE=$SITES; HANG=""; LATE=""; MUTE=""; CLASSIC=""; SENDS=""; BLOCKED=""; NODNSMASQ=""; RESTARTED=""; rm -f "$TEST_TMP/unlimited"
 printf 'server=/lan/192.168.1.1\nserver=192.0.2.53\nserver=192.0.2.54\n' > "$TEST_TMP/resolv.dnsmasq"; echo 'nameserver 192.0.2.55' > "$TEST_TMP/resolv.conf"
 TUNNEL_DNS_FLAG="$TEST_TMP/tdns"; rm -f "$TUNNEL_DNS_FLAG"; tunnel_dns_ips(){ echo '100.64.0.1 8.8.4.4'; }
-geo_ids(){ echo '1 3'; }; analyze_verdict(){ [ "$1 $2" = "$SENDS" ] && echo vpn || echo direct; }
+CLIENTS_FILE="$TEST_TMP/clients"; printf '192.168.50.10,laptop,vpn_geo,\n192.168.50.11,tv, vpn_geo_3 ,\n' > "$CLIENTS_FILE"; get_setting(){ [ "$1" != awg_default_policy ] || echo direct; }
+geo_mode(){ [ "$1" = 3 ] && echo direct || echo vpn; }; geo_ipset(){ [ "$1" = 1 ] && echo awg_dst || echo "awg_dst$1"; }; geo_exc_ipset(){ echo "$(geo_ipset "$1")_x"; }
+geo_ids(){ echo '1 2 3'; }; analyze_verdict(){ case " $SENDS " in *" $1=$2 "*) echo vpn ;; *) echo direct ;; esac; }
+blk_covers(){ case " $BLOCKED " in *" $(cat "$1") "*) echo blocked ;; esac; }; echo 77 > "$TEST_TMP/pid"; pidof(){ [ -z "$NODNSMASQ" ] && cat "$TEST_TMP/pid"; }
 ipset(){ [ "$1" = test ] && [ "$3" = 142.250.1.1 ]; }
 printf '# AmneziaWG domain routing\nfilter-AAAA\nipset=/instagram.com/youtube.com/awg_dst\nipset=/whatsapp.net/awg_dst,awg_dst2\n' > "$DNSMASQ_AWG_CONF"
 EOF
@@ -524,17 +534,84 @@ assert_eq "$(printf '%s\n' "$R" | grep -c '\.ru -> 192\.0\.2\.[1234] : opens (ht
 
 # --- the sites past the tunnel: the field case behind it, and what must not be mistaken for it ---
 TDNS='PING_SMALL=ok; PING_BIG=ok; touch "$TUNNEL_DNS_FLAG";'
-probe_case "$TDNS SITES='- 100.66.0.2 192.0.2.3 192.0.2.4'; SENDS='vpn_geo_3 192.0.2.3'" direct-dns
+probe_case "$TDNS SITES='- 100.66.0.2 192.0.2.3 192.0.2.4'; SENDS='vpn_geo_3=192.0.2.3'" direct-dns
 assert_has "$R" 'names are asked at : 100.64.0.1 8.8.4.4, through the tunnel ("DNS via tunnel" is on' 'the DNS of the VPN: who is asked'
 assert_has "$R" 'ya.ru : NO ADDRESS; the DNS server on the WAN says 192.0.2.1, and that opens' 'the DNS of the VPN: no answer'
 assert_has "$R" 'dzen.ru -> 100.66.0.2 : FAILED: timed out (curl 28); the DNS server on the WAN says 192.0.2.2, and that opens' 'the DNS of the VPN: an address for inside the tunnel'
 assert_has "$R" 'e1.ru -> 192.0.2.3 : opens (http 302) [Geo policy 3 sends this address into the VPN]' 'a site a policy sends into the VPN'
 assert_has "$R" 'NOTE: the DNS servers of the VPN (100.64.0.1 8.8.4.4) gave no usable address for 2 of 4 sites' 'the DNS of the VPN: the note'
-assert_has "$(verdict)" 'the tunnel passes ICMP, HTTPS and bulk traffic from the router. Sites that do not open although they go past the tunnel: see the NOTE' 'the DNS of the VPN: the verdict does not send anybody to the device'
+assert_has "$(verdict)" 'the tunnel passes ICMP, HTTPS and bulk traffic from the router. Russian sites that do not open: see the NOTE' 'the DNS of the VPN: the verdict does not send anybody to the device'
+
+# What the tester of 1.5.34 saw: an address of the VPN's own proxies, which opens, and which stands on a Geo list.
+probe_case "$TDNS SITES='198.51.100.7 198.51.100.7 192.0.2.3 192.0.2.4'; REACHABLE='198.51.100.7 192.0.2.3 192.0.2.4'; SENDS='vpn_geo=198.51.100.7'" direct-moved
+assert_has "$R" 'ya.ru -> 198.51.100.7 : opens (http 302) [Geo policy 1 sends this address into the VPN, but not 192.0.2.1, the answer of the DNS server on the WAN]' 'another address: the line'
+assert_has "$R" 'e1.ru -> 192.0.2.3 : opens (http 302)' 'another address: not for everybody'
+assert_has "$R" 'NOTE: the DNS servers of the VPN (100.64.0.1 8.8.4.4) named addresses for 2 of 4 Russian sites that your Geo lists send into the VPN (for example ya.ru -> 198.51.100.7), the DNS server on the WAN names others, which go past it. "DNS via tunnel" is on, so Geo devices take such sites through the VPN. Switch it off' 'another address: the note'
+assert_has "$(verdict)" 'Russian sites that do not open: see the NOTE' 'another address: the verdict'
+
+# …and when that address does not open past the VPN, the site is dead for the others as well.
+MOVED="SITES='198.51.100.7 198.51.100.7 192.0.2.3 192.0.2.4'"
+probe_case "$TDNS $MOVED; SENDS='vpn_geo=198.51.100.7'" direct-moved-dead
+assert_has "$R" 'ya.ru -> 198.51.100.7 : FAILED: timed out (curl 28); the DNS server on the WAN says 192.0.2.1, and that opens [Geo policy 1 sends this address into the VPN, but not 192.0.2.1' 'another address, dead on the WAN: the line'
+assert_has "$R" 'gave no usable address for 2 of 4 sites that go past the tunnel, the DNS server on the WAN did. "DNS via tunnel" is on, so such sites do not open on devices that take them past the VPN, and Geo devices take 2 of the four through it. Switch it off' 'another address, dead on the WAN: the note names both'
+
+# What is no fault of DNS: the name itself is on the list, the policy has no device, the answer has the same addresses in another order.
+probe_case "$TDNS $MOVED; REACHABLE='198.51.100.7 192.0.2.3 192.0.2.4'; SENDS='vpn_geo=198.51.100.7'; echo 'ipset=/su/ru/awg_dst2_x,awg_dst' >> \"\$DNSMASQ_AWG_CONF\"" direct-by-name
+assert_has "$R" 'dzen.ru -> 198.51.100.7 : opens (http 302) [Geo policy 1 sends this address into the VPN: the name is on its lists]' 'the name is on the list: the line'
+assert_not "$R" 'NOTE:' 'the name is on the list: DNS has no part in it'
+probe_case "$TDNS $MOVED; REACHABLE='198.51.100.7 192.0.2.3 192.0.2.4'; SENDS='vpn_geo=198.51.100.7'; printf '%s\n' 'ipset=/ru/awg_dst' 'ipset=/dzen.ru/ya.ru/awg_dst_x' >> \"\$DNSMASQ_AWG_CONF\"" direct-by-other-name
+assert_has "$R" 'named addresses for 2 of 4 Russian sites' 'the more exact line has the name on another list: DNS again'
+probe_case "$TDNS $MOVED; REACHABLE='198.51.100.7 192.0.2.3 192.0.2.4'; SENDS='vpn_geo_3=198.51.100.7'; echo 'ipset=/ru/awg_dst3' >> \"\$DNSMASQ_AWG_CONF\"" direct-by-name-exclude-mode
+assert_has "$R" 'named addresses for 2 of 4 Russian sites' 'a list that sends its names past the VPN is no reason for going into it'
+probe_case "$TDNS $MOVED; REACHABLE='198.51.100.7 192.0.2.3 192.0.2.4'; SENDS='vpn_geo_2=198.51.100.7'" direct-unused-policy
+assert_eq "$(printf '%s\n' "$R" | grep -c '\.ru -> [0-9.]* : opens (http 302)$')" 4 'a policy without a device: the lines'
+assert_not "$R" 'NOTE:' 'a policy without a device: nobody goes by it'
+probe_case "$TDNS WANSITES='203.0.113.99 203.0.113.99 192.0.2.3 192.0.2.4'; SENDS='vpn_geo=192.0.2.1 vpn_geo=192.0.2.2'" direct-other-order
+assert_not "$R" 'NOTE:' 'the same addresses in another order: no claim'
+
+# dnsmasq is started anew in the middle (a report right after an Apply): what is missing then is nobody's fault.
+probe_case "$TDNS RESTARTED=1; SITES='- - - -'; MUTE=1" direct-restarted
+assert_has "$R" '(dnsmasq was started anew while the names were asked' 'restarted: said'
+assert_not "$R" 'NOTE:' 'restarted: nobody is blamed'
+probe_case "$TDNS RESTARTED=1; SITES='- - 198.51.100.7 198.51.100.7'; REACHABLE='198.51.100.7 192.0.2.1 192.0.2.2'; SENDS='vpn_geo=198.51.100.7'" direct-restarted-moved
+assert_has "$R" 'named addresses for 2 of 4 Russian sites' 'restarted: the answers that did come count'
+
+probe_case "$TDNS SITES='198.51.100.7 192.0.2.2 192.0.2.3 192.0.2.4'; SENDS='vpn_geo=198.51.100.7 vpn_geo=192.0.2.2'" direct-moved-one
+assert_not "$R" 'NOTE:' 'one site under another address: no claim'
+
+probe_case "$TDNS SITES='198.51.100.7 198.51.100.8 198.51.100.9 192.0.2.4'; REACHABLE='198.51.100.7 198.51.100.8 198.51.100.9 192.0.2.4'; SENDS='vpn_geo_3=198.51.100.7 vpn_geo_3=198.51.100.8 vpn_geo_3=198.51.100.9 vpn_geo_3=192.0.2.1 vpn_geo_3=192.0.2.2 vpn_geo_3=192.0.2.3 vpn_geo_3=192.0.2.4'" direct-exclude-mode
+assert_has "$R" 'dzen.ru -> 198.51.100.8 : opens (http 302) [Geo policy 3 sends this address into the VPN]' 'a policy that sends everything into the VPN: the line'
+assert_not "$R" 'NOTE:' 'a policy that sends everything into the VPN: DNS has no part in it'
+
+probe_case "$TDNS BLOCKED='ya.ru dzen.ru'" direct-blocked
+assert_eq "$(printf '%s\n' "$R" | grep -c '\.ru : blocked by your own lists$')" 2 'names on the own block lists: said'
+assert_not "$R" 'NOTE:' 'names on the own block lists: DNS is not blamed'
+
+probe_case "$TDNS NODNSMASQ=1; SITES='- - - -'; MUTE=1" direct-no-dnsmasq
+assert_has "$R" "NOTE: dnsmasq, the router's own DNS, is not running" 'no dnsmasq: the note'
+assert_not "$R" 'Switch it off' 'no dnsmasq: the option is not blamed'
+
+# A home without domain rules: nobody else waits for the lookups.
+probe_case "$TDNS LATE=''; : > \"\$DNSMASQ_AWG_CONF\"; _ask_v4(){ command sleep 0.3; resolve_domain_v4 \"\$@\"; }; RES_OPTIONS='timeout:1 attempts:3'" direct-no-domain-rules
+assert_eq "$(printf '%s\n' "$R" | grep -c '\.ru -> 192\.0\.2\.[1234] : opens (http 302)$')" 4 'no domain rules: the answers are waited for'
+
+# The lookup is cut off, and what it writes a moment later is nobody's evidence.
+probe_case "$TDNS CLASSIC=1; LATE='ya.ru dzen.ru e1.ru'; SITES='198.51.100.7 198.51.100.8 198.51.100.9 192.0.2.4'; curl(){ command sleep 1; case \"\$*\" in *192.0.2.*:443*|*--interface*) printf '204 0.051000 0.120000 0.180000 0 0 0.004000' ;; *) return 28 ;; esac; }" direct-late
+assert_eq "$(printf '%s\n' "$R" | grep -c '\.ru : the lookup did not end in time, which proves nothing')" 3 'an answer that comes too late: the line'
+assert_not "$R" 'NOTE: the DNS' 'an answer that comes too late: no claim'
 
 probe_case "$TDNS SITES='- - - -'; MUTE=1" direct-dns-mute
 assert_has "$R" 'www.youtube.com : no IPv4 answer from the router DNS' 'the DNS of the VPN says nothing at all: the Geo domains'
 assert_has "$R" 'NOTE: the DNS servers of the VPN (100.64.0.1 8.8.4.4) had an answer for none of the names, not even for the Geo domains' 'the DNS of the VPN says nothing at all: the note'
+
+# "None of the names" only when it was none: not when two of the sites have opened, nor when the Geo lookups were cut off.
+probe_case "$TDNS SITES='- - 192.0.2.3 192.0.2.4'; MUTE=1" direct-half-mute
+assert_has "$R" 'gave no usable address for 2 of 4 sites' 'two of four have an answer: the note'
+assert_not "$R" 'none of the names' 'two of four have an answer: not more than that'
+probe_case "$TDNS CLASSIC=1; SITES='- - - -'; HANG='www.youtube.com www.instagram.com g.whatsapp.net'" direct-geo-hung
+assert_has "$R" 'www.youtube.com : no IPv4 answer from the router DNS (the lookup did not finish in 6 s)' 'the Geo lookups were cut off: the line'
+assert_has "$R" 'gave no usable address for 4 of 4 sites' 'the Geo lookups were cut off: the note'
+assert_not "$R" 'none of the names' 'the Geo lookups were cut off: they prove nothing'
 
 probe_case "$TDNS SITES='- 192.0.2.2 192.0.2.3 192.0.2.4'" direct-one
 assert_has "$R" 'ya.ru : NO ADDRESS; the DNS server on the WAN says 192.0.2.1, and that opens' 'one of four: the line'

@@ -205,6 +205,7 @@ echo '--- block exclude'; rules AWG
 iptables -t mangle -F AWG; GMODE=vpn; emit_geo_rules 1 -s 192.168.1.20
 echo '--- block include'; rules AWG
 DEFPOL=direct; build >/dev/null; echo '--- direct default'; rules AWG_RTC
+echo '192.168.1.0/24,home, vpn_geo_2,' >> "$CLIENTS_FILE"; build >/dev/null; echo '--- direct default and a network with Geo'; rules AWG_RTC
 DEFPOL=vpn_geo; HAVE_EXC=0; iptables -t mangle -F AWG; emit_geo_rules 1
 echo '--- no exceptions'; rules AWG
 echo '--- end'
@@ -255,6 +256,8 @@ assert_eq "$(part 'block include')" "-s 192.168.1.20 -m set --match-set X dst -j
 -s 192.168.1.20 -m set --match-set G dst -j MARK --set-mark 0x100
 -s 192.168.1.20 -j RETURN" 'block: before the list, so listed STUN servers are blocked as well'
 assert_not "$(part 'direct default')" '-s 192.168' 'no device exemptions without a Geo default policy'
+assert_eq "$(part 'direct default and a network with Geo' | grep -- '-s ')" "-s 192.168.1.10 -j RETURN
+-s 192.168.1.11 -j RETURN" 'a Geo row for a whole network: the devices in it that are no Geo devices stay out of it'
 assert_eq "$(part 'no exceptions')" "-p udp -j AWG_RTC
 $TCPJ
 -m set --match-set G dst -j MARK --set-mark 0x100" 'a policy without exceptions'
